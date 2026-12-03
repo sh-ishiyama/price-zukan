@@ -1,0 +1,8 @@
+config.js
+node_modules/
+test-results/
+_site/
+tests/e2e/screenshots/
+.env
+*.log
+.DS_Store

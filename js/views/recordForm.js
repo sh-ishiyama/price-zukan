@@ -1,0 +1,249 @@
+import * as api from '../backend.js';
+import { COUPON_TYPES, applyCoupon, currentYearMonth, formatUnitPrice, formatYen, unitPrice, validateRecord } from '../calc.js';
+import { prepareImage } from '../image.js';
+import { clearErrorOnInput, esc, errorView, kindLabel, loading, setBack, setTitle, showFieldErrors, toast } from '../ui.js';
+
+function couponFields(n, rec) {
+  const type = rec?.[`coupon${n}_type`] || '';
+  const value = rec?.[`coupon${n}_value`] ?? '';
+  return `
+    <fieldset class="coupon">
+      <legend>クーポン${n === 1 ? '①' : '②'}（任意）</legend>
+      <div class="row">
+        <select name="coupon${n}Type" aria-label="クーポン${n}の種別">
+          <option value="">なし</option>
+          ${Object.entries(COUPON_TYPES).map(([k, v]) => `<option value="${k}" ${k === type ? 'selected' : ''}>${v}</option>`).join('')}
+        </select>
+        <input name="coupon${n}Value" type="text" inputmode="decimal" value="${esc(value === null ? '' : Number(value))}" placeholder="割引値" ${type ? '' : 'disabled'} aria-label="クーポン${n}の割引値">
+        <span class="suffix" data-suffix="${n}">${type === 'yen' ? '円' : type === 'percent' ? '%' : ''}</span>
+      </div>
+      <small class="field-error" data-error-for="coupon${n}Value" hidden></small>
+    </fieldset>`;
+}
+
+export async function render(el, params, ctx) {
+  const productId = params.id;
+  let mode = params.mode === 'edit' ? 'edit' : 'new';
+  setBack(`#/products/${productId}`);
+  setTitle(mode === 'edit' ? '最新の記録を修正' : '新しい価格を記録');
+  loading(el);
+
+  let product, stores, recs;
+  try {
+    [product, stores] = await Promise.all([api.getProduct(productId), api.listStores()]);
+  } catch (e) {
+    return errorView(el, e, () => render(el, params, ctx));
+  }
+  if (!ctx.isCurrent()) return;
+  if (!product) {
+    toast('商品が見つかりません（他の端末で削除された可能性があります）', 'error');
+    return ctx.navigate('#/');
+  }
+  if (!stores.length) {
+    el.innerHTML = '<div class="card"><p>先に店舗を登録してください。</p><a class="btn primary" href="#/stores">店舗管理へ</a></div>';
+    return;
+  }
+  const store = stores.find((s) => s.id === params.store) || stores[0];
+  try {
+    recs = await api.getRecords(productId, store.id);
+  } catch (e) {
+    return errorView(el, e, () => render(el, params, ctx));
+  }
+  if (!ctx.isCurrent()) return;
+  if (mode === 'edit' && !recs.latest) {
+    toast('修正できる最新の記録がありません。新しい価格を記録してください。', 'warn');
+    mode = 'new';
+    setTitle('新しい価格を記録');
+  }
+
+  // 編集開始時点のデータ（競合検知の基準）
+  const latest = recs.latest;
+  const src = mode === 'edit' ? latest : null;
+  const unit = product.unit;
+  let currentImageUrl = null;
+  if (src?.image_path) currentImageUrl = (await api.signedUrls([src.image_path])).get(src.image_path) || null;
+  if (!ctx.isCurrent()) return;
+
+  el.innerHTML = `
+    <form class="card form record-form" novalidate>
+      <p class="product-name">${esc(product.name)}</p>
+      ${mode === 'new' && latest ? '<p class="note">保存すると現在の「最新」が「前回」になり、それまでの「前回」の記録と画像は削除されます。</p>' : ''}
+      ${mode === 'edit' ? '<p class="note">最新の記録を書き換えます。前回の記録は変更されません。</p>' : ''}
+      <label>店舗
+        <select name="store" ${mode === 'edit' ? 'disabled' : ''}>
+          ${stores.map((s) => `<option value="${esc(s.id)}" ${s.id === store.id ? 'selected' : ''}>${esc(s.name)}（${kindLabel(s.kind)}）</option>`).join('')}
+        </select>
+      </label>
+      <label>通常価格（税込） <span class="req">必須</span>
+        <div class="row"><input name="regularPrice" type="text" inputmode="numeric" value="${esc(src?.regular_price ?? '')}" placeholder="例: 698"><span class="suffix">円</span></div>
+        <small class="field-error" data-error-for="regularPrice" hidden></small>
+      </label>
+      <div class="grid2">
+        <label>容量 <span class="req">必須</span>
+          <div class="row"><input name="volume" type="text" inputmode="decimal" value="${esc(src ? Number(src.volume) : latest ? Number(latest.volume) : '')}" placeholder="例: 400"><span class="suffix">${esc(unit)}</span></div>
+          <small class="field-error" data-error-for="volume" hidden></small>
+        </label>
+        <label>入数 <span class="req">必須</span>
+          <div class="row"><span class="prefix">×</span><input name="quantity" type="text" inputmode="numeric" value="${esc(src?.quantity ?? latest?.quantity ?? 1)}"></div>
+          <small class="field-error" data-error-for="quantity" hidden></small>
+        </label>
+      </div>
+      ${couponFields(1, src)}
+      ${couponFields(2, src)}
+      <div class="preview" aria-live="polite"></div>
+      <div class="grid2">
+        <label>記録年月 <span class="req">必須</span>
+          <input name="yearMonth" type="month" value="${esc(src?.year_month || currentYearMonth())}" placeholder="YYYY-MM">
+          <small class="field-error" data-error-for="yearMonth" hidden></small>
+        </label>
+        <label>イベント名
+          <input name="eventName" type="text" maxlength="100" value="${esc(src?.event_name || '')}" placeholder="任意 例: 5のつく日">
+          <small class="field-error" data-error-for="eventName" hidden></small>
+        </label>
+      </div>
+      <div class="image-field">
+        <span class="label">スクリーンショット／写真（任意・1枚）</span>
+        ${currentImageUrl || src?.image_path ? `
+          <div class="current-image">
+            ${currentImageUrl ? `<img src="${esc(currentImageUrl)}" alt="現在の画像">` : '<span class="muted">現在の画像を表示できません</span>'}
+            <label class="check"><input type="checkbox" name="removeImage"> 現在の画像を削除</label>
+          </div>` : ''}
+        <input name="image" type="file" accept="image/*,.heic,.heif">
+        <div class="new-image" hidden><img alt="選択した画像"><button type="button" class="btn small" data-clear-image>選択を取り消す</button></div>
+        <small class="muted image-status"></small>
+      </div>
+      <button class="btn primary block" type="submit">保存</button>
+    </form>`;
+
+  const form = el.querySelector('form');
+  const preview = form.querySelector('.preview');
+  let imageBlob = null;
+  let imageBusy = false;
+  let previewUrl = null;
+
+  if (mode === 'new') {
+    form.store.addEventListener('change', () => {
+      ctx.navigate(`#/products/${productId}/record?store=${encodeURIComponent(form.store.value)}&mode=new`);
+    });
+  }
+
+  const updatePreview = () => {
+    const price = Number(String(form.regularPrice.value).normalize('NFKC').replace(/[,\s]/g, ''));
+    const vol = Number(String(form.volume.value).normalize('NFKC').replace(/[,\s]/g, ''));
+    const qty = Number(String(form.quantity.value).normalize('NFKC').replace(/[,\s]/g, ''));
+    const okBase = Number.isInteger(price) && price > 0 && vol > 0 && Number.isInteger(qty) && qty > 0;
+    if (!okBase) {
+      preview.innerHTML = '<p class="muted">通常価格・容量・入数を入力すると単価を計算します。</p>';
+      return;
+    }
+    const lines = [
+      `<div class="pv-row"><span>通常価格 ${esc(formatYen(price))}</span><strong>${esc(formatUnitPrice(unitPrice(price, vol, qty)))}/${esc(unit)}</strong></div>`,
+    ];
+    [1, 2].forEach((n) => {
+      const type = form[`coupon${n}Type`].value;
+      const raw = form[`coupon${n}Value`].value;
+      if (!type || raw.trim() === '') return;
+      const r = applyCoupon(price, type, Number(String(raw).normalize('NFKC')));
+      lines.push(
+        r.ok
+          ? `<div class="pv-row coupon"><span>クーポン${n === 1 ? '①' : '②'} 適用後 ${esc(formatYen(r.price))}</span><strong>${esc(formatUnitPrice(unitPrice(r.price, vol, qty)))}/${esc(unit)}</strong></div>`
+          : `<div class="pv-row error">クーポン${n === 1 ? '①' : '②'}: ${esc(r.error)}</div>`,
+      );
+    });
+    preview.innerHTML = `<div class="pv-title">計算結果（${esc(vol)}${esc(unit)} × ${esc(qty)} = ${esc(+(vol * qty).toFixed(3))}${esc(unit)}）</div>${lines.join('')}`;
+  };
+
+  [1, 2].forEach((n) => {
+    form[`coupon${n}Type`].addEventListener('change', () => {
+      const type = form[`coupon${n}Type`].value;
+      const input = form[`coupon${n}Value`];
+      input.disabled = !type;
+      if (!type) {
+        input.value = '';
+        input.removeAttribute('aria-invalid');
+        form.querySelector(`[data-error-for="coupon${n}Value"]`).hidden = true;
+      }
+      form.querySelector(`[data-suffix="${n}"]`).textContent = type === 'yen' ? '円' : type === 'percent' ? '%' : '';
+      updatePreview();
+    });
+  });
+  form.addEventListener('input', updatePreview);
+  clearErrorOnInput(form);
+  updatePreview();
+
+  // 画像選択 → 縮小
+  const fileInput = form.image;
+  const newImageBox = form.querySelector('.new-image');
+  const status = form.querySelector('.image-status');
+  const clearImage = () => {
+    imageBlob = null;
+    fileInput.value = '';
+    newImageBox.hidden = true;
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+    status.textContent = '';
+  };
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files[0];
+    if (!file) return clearImage();
+    imageBusy = true;
+    status.textContent = '画像を処理中…';
+    try {
+      const { blob, width, height } = await prepareImage(file);
+      imageBlob = blob;
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = URL.createObjectURL(blob);
+      newImageBox.querySelector('img').src = previewUrl;
+      newImageBox.hidden = false;
+      status.textContent = `${width}×${height}px / ${Math.round(blob.size / 1024)}KB に縮小しました`;
+    } catch (e) {
+      clearImage();
+      toast(e.message, 'error');
+    } finally {
+      imageBusy = false;
+    }
+  });
+  form.querySelector('[data-clear-image]').addEventListener('click', clearImage);
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (imageBusy) return toast('画像の処理が終わるまでお待ちください', 'warn');
+    const raw = Object.fromEntries(['regularPrice', 'volume', 'quantity', 'coupon1Type', 'coupon1Value', 'coupon2Type', 'coupon2Value', 'yearMonth', 'eventName'].map((k) => [k, form[k].value]));
+    const v = validateRecord(raw);
+    showFieldErrors(form, v.errors);
+    if (!v.ok) {
+      form.querySelector('[aria-invalid]')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return toast('入力内容を確認してください', 'error');
+    }
+    const btn = form.querySelector('[type=submit]');
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      let result;
+      if (mode === 'new') {
+        result = await api.recordNewPrice({
+          productId,
+          storeId: store.id,
+          expectedLatestUpdatedAt: latest ? latest.updated_at : null,
+          fields: v.value,
+          imageBlob,
+        });
+      } else {
+        const imageAction = imageBlob ? 'replace' : form.removeImage?.checked ? 'remove' : 'keep';
+        result = await api.editLatest({ record: latest, fields: v.value, imageAction, imageBlob });
+      }
+      if (result.imageCleanupFailed) toast('保存しました（古い画像ファイルの削除に失敗しました。記録は正しく保存されています）', 'warn');
+      else toast('保存しました');
+      clearImage();
+      ctx.navigate(`#/products/${productId}`);
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = '保存';
+      if (err instanceof api.ConflictError) {
+        alert(err.message + '\n\n（入力中の内容は破棄されます）');
+        return render(el, { ...params, mode, store: store.id }, ctx);
+      }
+      toast('保存に失敗しました: ' + err.message, 'error');
+    }
+  });
+}
