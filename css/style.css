@@ -140,11 +140,59 @@ fieldset.coupon select { flex: 0 0 112px; }
 .pv-row { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
 .pv-row.error { color: var(--danger); }
 
-.current-image img, .new-image img, .rec-img img {
+.rec-img img {
   display: block; max-width: 100%; max-height: 240px; border-radius: 8px; border: 1px solid var(--border); object-fit: contain;
 }
-.new-image { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
-.new-image[hidden] { display: none; }
+
+/* 写真欄（入力画面の先頭） */
+.visually-hidden { position: absolute !important; width: 1px; height: 1px; opacity: 0; overflow: hidden; clip: rect(0 0 0 0); }
+.form .photo-picker {
+  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  min-height: 180px; margin: 0 0 8px; padding: 0;
+  border: 2px dashed var(--primary); border-radius: var(--radius); background: var(--accent-bg);
+  color: var(--primary); cursor: pointer; overflow: hidden; -webkit-tap-highlight-color: transparent;
+}
+.photo-picker:active { opacity: .8; }
+.photo-picker:focus-within { outline: 3px solid var(--primary); outline-offset: 2px; }
+.photo-placeholder { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 24px 12px; text-align: center; }
+.photo-placeholder[hidden], .photo-change[hidden], .photo-img[hidden] { display: none; }
+.photo-icon { font-size: 44px; line-height: 1; }
+.photo-text { font-size: 18px; font-weight: 700; }
+.photo-placeholder small { color: var(--muted); font-weight: 400; font-size: 13px; }
+.photo-img { display: block; width: 100%; max-height: 360px; object-fit: contain; background: #000; }
+.photo-change {
+  position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+  padding: 6px 14px; border-radius: 999px; background: rgba(0,0,0,.6); color: #fff; font-size: 14px; white-space: nowrap;
+}
+.photo-picker.has-new { border-style: solid; }
+.photo-picker.will-remove .photo-img { opacity: .3; }
+.photo-picker.will-remove .photo-change::after { content: "（削除予定）"; }
+.photo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.photo-actions [hidden] { display: none; }
+
+/* 商品一覧（大きいサムネイル + 店舗名と価格） */
+.product-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
+@media (min-width: 600px) { .product-grid { grid-template-columns: 1fr 1fr; } }
+@media (min-width: 900px) { .product-grid { grid-template-columns: 1fr 1fr 1fr; } }
+.product-card {
+  display: block; overflow: hidden; margin: 0 !important;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  color: var(--text); text-decoration: none;
+}
+.product-card:active { opacity: .85; }
+.pc-thumb { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: var(--accent-bg); }
+.pc-thumb.none { display: flex; align-items: center; justify-content: center; font-size: 40px; color: var(--muted); }
+.pc-body, .pc-name, .pc-unit, .pc-more, .pc-empty { display: block; }
+.pc-body { padding: 10px 12px 12px; }
+.pc-name { font-weight: 700; font-size: 17px; word-break: break-word; }
+.pc-unit { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+.pc-prices { list-style: none; margin: 0; padding: 0; }
+.pc-prices li { display: flex; align-items: baseline; gap: 8px; padding: 5px 0; border-top: 1px dashed var(--border); }
+.pc-store { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.pc-price { font-weight: 700; font-size: 16px; white-space: nowrap; }
+.pc-per { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.pc-tag { font-size: 10px; font-weight: 600; color: var(--warn); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; margin-right: 4px; vertical-align: 1px; }
+.pc-more, .pc-empty { color: var(--muted); font-size: 13px; padding-top: 5px; border-top: 1px dashed var(--border); }
 
 /* Lists */
 .toolbar { margin-bottom: 10px; }
@@ -211,3 +259,4 @@ fieldset.coupon select { flex: 0 0 112px; }
   .grid2 { grid-template-columns: 1fr; }
   .rec-compare { grid-template-columns: 1fr; }
 }
+.product-grid > li { margin: 0; }

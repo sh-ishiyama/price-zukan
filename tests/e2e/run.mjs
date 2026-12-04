@@ -61,7 +61,7 @@ async function fillRecord({ price, volume, quantity, c1, c2, event, image }) {
   if (event) await page.fill('[name=eventName]', event);
   if (image) {
     await page.setInputFiles('[name=image]', image);
-    await page.waitForSelector('.new-image:not([hidden])');
+    await page.waitForSelector('.photo-picker.has-new');
   }
 }
 const save = async () => { await page.click('button[type=submit]'); };
@@ -81,7 +81,7 @@ try {
   await step('ログイン → 商品一覧', async () => {
     await page.fill('[name=password]', 'password123');
     await page.click('button[type=submit]');
-    await page.waitForSelector('.product-list .empty');
+    await page.waitForSelector('.product-grid .empty');
     assert.equal(await page.isVisible('#logout'), true);
   });
   await step('店舗の登録・表示順変更・編集', async () => {
@@ -154,14 +154,26 @@ try {
     const img = await mock(() => [...window.__mock.db.storage.values()][0]);
     assert.equal(img.type, 'image/jpeg');
   });
-  await step('別店舗の価格は独立して登録（クーポンなし→通常単価）', async () => {
-    await storeCard('通販C').locator('text=新しい価格を記録').click();
+  await step('写真を先に選び、あとから店舗を切り替えても写真は残る／別店舗は独立', async () => {
+    await storeCard('スーパーB 本店').locator('text=新しい価格を記録').click();
     await page.waitForSelector('.record-form');
+    const firstField = await page.evaluate(() => document.querySelector('.record-form [name]').name);
+    assert.equal(firstField, 'image', '写真欄が先頭');
+    const box = await page.locator('.photo-picker').boundingBox();
+    assert.ok(box.height >= 160 && box.width >= 300, 'photo picker is large: ' + JSON.stringify(box));
+    await fillRecord({ image: await makeImage(1000, 1000, 'orange') });
+    await page.selectOption('[name=store]', { label: '通販C（ECサイト）' });
+    await page.waitForFunction(() => !document.querySelector('[name=store]').disabled);
+    assert.equal(await page.locator('.photo-picker.has-new .photo-img').isVisible(), true, 'photo kept');
+    assert.match(page.url(), /mode=new/);
     await fillRecord({ price: 1800, volume: 1200, quantity: 1 });
+    await shot('03b-photo-first');
     await save();
     await page.waitForSelector('.store-card');
     const txt = await storeCard('通販C').textContent();
     assert.match(txt, /通常価格\s*1\.5円/);
+    assert.equal(await storeCard('通販C').locator('.rec.latest img').count(), 1);
+    assert.equal(await storeCard('スーパーB 本店').locator('.unregistered').count(), 1);
     assert.match(await storeCard('ドラッグA').textContent(), /¥1,980/);
   });
   let img1, img2;
@@ -256,20 +268,28 @@ try {
     await page.waitForSelector('.store-card');
     assert.match(await page.textContent('.product-head'), /ロール/);
     await page.goto(`${base}/#/`);
-    await page.waitForSelector('.product-list a');
-    assert.equal(await page.locator('.product-list a').count(), 2);
+    await page.waitForSelector('.product-grid a');
+    assert.equal(await page.locator('.product-grid a').count(), 2);
     await page.fill('.search', 'ぼでぃ');
-    assert.equal(await page.locator('.product-list a').count(), 1);
-    assert.match(await page.textContent('.product-list'), /価格登録 2店舗/);
+    assert.equal(await page.locator('.product-grid a').count(), 1);
+    const cardTxt = await page.textContent('.product-grid');
+    assert.match(cardTxt, /ドラッグA\s*クーポン¥1,937\s*1\.61円\/mL/);
+    assert.match(cardTxt, /通販C\s*¥1,800\s*1\.5円\/mL/);
+    assert.ok(cardTxt.indexOf('ドラッグA') < cardTxt.indexOf('通販C'), '店舗の固定順');
+    assert.ok(!/スーパーB/.test(cardTxt), '未登録店舗は出さない');
+    assert.equal(await page.locator('.product-card img.pc-thumb').count(), 1, 'thumbnail');
+    await page.fill('.search', '');
+    assert.match(await page.locator('.product-card', { hasText: 'トイレット' }).textContent(), /価格未登録/);
+    await page.fill('.search', 'ぼでぃ');
     await shot('05-list');
     await page.fill('.search', 'xyz');
-    assert.match(await page.textContent('.product-list'), /該当する商品がありません/);
+    assert.match(await page.textContent('.product-grid'), /該当する商品がありません/);
     await page.fill('.search', '');
   });
   await step('記録のある店舗の削除: 確認ダイアログ・記録と画像も削除', async () => {
     await page.goto(`${base}/#/stores`);
     await page.waitForSelector('.store-row');
-    const paths = await mock(() => window.__mock.db.records.filter((r) => r.image_path).map((r) => r.image_path));
+    const paths = await mock(() => { const a = window.__mock.db.stores.find((s) => s.name === 'ドラッグA'); return window.__mock.db.records.filter((r) => r.store_id === a.id && r.image_path).map((r) => r.image_path); });
     dialogs.length = 0;
     await page.locator('.store-row', { hasText: 'ドラッグA' }).locator('[data-delete]').click();
     await page.waitForFunction(() => !document.body.textContent.includes('ドラッグA'));
@@ -288,8 +308,8 @@ try {
     await page.fill('[name=email]', 'user1@example.com');
     await page.fill('[name=password]', 'password123');
     await page.click('button[type=submit]');
-    await page.waitForSelector('.product-list a');
-    await page.click('.product-list a >> nth=0');
+    await page.waitForSelector('.product-grid a');
+    await page.click('.product-grid a >> nth=0');
     await page.waitForSelector('.store-card');
     await noHScroll();
     await shot('06-desktop-detail');

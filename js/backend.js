@@ -135,12 +135,11 @@ export async function deleteStore(id) {
 // ---------------------------------------------------------------------
 // 商品
 // ---------------------------------------------------------------------
+const LIST_RECORD_COLUMNS = 'store_id, slot, regular_price, volume, quantity, coupon1_type, coupon1_value, coupon2_type, coupon2_value, image_path, updated_at';
+
+/** 商品一覧。各商品に価格記録（一覧表示に必要な列だけ）を price_records として含める */
 export async function listProducts() {
-  const rows = await run(sb().from('products').select('id, name, unit, updated_at, price_records(store_id, slot)').order('name'));
-  return rows.map((p) => ({
-    ...p,
-    storeCount: (p.price_records || []).filter((r) => r.slot === 'latest').length,
-  }));
+  return run(sb().from('products').select(`id, name, unit, updated_at, price_records(${LIST_RECORD_COLUMNS})`).order('name'));
 }
 
 export async function getProduct(id) {

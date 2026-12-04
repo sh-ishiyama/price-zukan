@@ -43,7 +43,7 @@ export async function render(el, params, ctx) {
     el.innerHTML = '<div class="card"><p>先に店舗を登録してください。</p><a class="btn primary" href="#/stores">店舗管理へ</a></div>';
     return;
   }
-  const store = stores.find((s) => s.id === params.store) || stores[0];
+  let store = stores.find((s) => s.id === params.store) || stores[0];
   try {
     recs = await api.getRecords(productId, store.id);
   } catch (e) {
@@ -57,7 +57,7 @@ export async function render(el, params, ctx) {
   }
 
   // 編集開始時点のデータ（競合検知の基準）
-  const latest = recs.latest;
+  let latest = recs.latest;
   const src = mode === 'edit' ? latest : null;
   const unit = product.unit;
   let currentImageUrl = null;
@@ -67,8 +67,25 @@ export async function render(el, params, ctx) {
   el.innerHTML = `
     <form class="card form record-form" novalidate>
       <p class="product-name">${esc(product.name)}</p>
-      ${mode === 'new' && latest ? '<p class="note">保存すると現在の「最新」が「前回」になり、それまでの「前回」の記録と画像は削除されます。</p>' : ''}
+      ${mode === 'new' ? `<p class="note" data-replace-note ${latest ? '' : 'hidden'}>保存すると現在の「最新」が「前回」になり、それまでの「前回」の記録と画像は削除されます。</p>` : ''}
       ${mode === 'edit' ? '<p class="note">最新の記録を書き換えます。前回の記録は変更されません。</p>' : ''}
+      <div class="image-field">
+        <label class="photo-picker">
+          <input name="image" type="file" accept="image/*,.heic,.heif" class="visually-hidden">
+          <img class="photo-img" alt="写真" ${currentImageUrl ? `src="${esc(currentImageUrl)}"` : 'hidden'}>
+          <span class="photo-placeholder" ${currentImageUrl ? 'hidden' : ''}>
+            <span class="photo-icon" aria-hidden="true">📷</span>
+            <span class="photo-text">写真を撮る・選ぶ</span>
+            <small>値札・チラシ・スクリーンショットなど（任意・1枚）</small>
+          </span>
+          <span class="photo-change" ${currentImageUrl ? '' : 'hidden'}>タップして写真を変更</span>
+        </label>
+        <div class="photo-actions">
+          <button type="button" class="btn small" data-clear-image hidden>選択を取り消す</button>
+          ${src?.image_path ? '<label class="check"><input type="checkbox" name="removeImage"> 現在の写真を削除</label>' : ''}
+        </div>
+        <small class="muted image-status">${src?.image_path && !currentImageUrl ? '現在の写真を表示できません' : ''}</small>
+      </div>
       <label>店舗
         <select name="store" ${mode === 'edit' ? 'disabled' : ''}>
           ${stores.map((s) => `<option value="${esc(s.id)}" ${s.id === store.id ? 'selected' : ''}>${esc(s.name)}（${kindLabel(s.kind)}）</option>`).join('')}
@@ -101,17 +118,6 @@ export async function render(el, params, ctx) {
           <small class="field-error" data-error-for="eventName" hidden></small>
         </label>
       </div>
-      <div class="image-field">
-        <span class="label">スクリーンショット／写真（任意・1枚）</span>
-        ${currentImageUrl || src?.image_path ? `
-          <div class="current-image">
-            ${currentImageUrl ? `<img src="${esc(currentImageUrl)}" alt="現在の画像">` : '<span class="muted">現在の画像を表示できません</span>'}
-            <label class="check"><input type="checkbox" name="removeImage"> 現在の画像を削除</label>
-          </div>` : ''}
-        <input name="image" type="file" accept="image/*,.heic,.heif">
-        <div class="new-image" hidden><img alt="選択した画像"><button type="button" class="btn small" data-clear-image>選択を取り消す</button></div>
-        <small class="muted image-status"></small>
-      </div>
       <button class="btn primary block" type="submit">保存</button>
     </form>`;
 
@@ -122,8 +128,31 @@ export async function render(el, params, ctx) {
   let previewUrl = null;
 
   if (mode === 'new') {
-    form.store.addEventListener('change', () => {
-      ctx.navigate(`#/products/${productId}/record?store=${encodeURIComponent(form.store.value)}&mode=new`);
+    // 店舗の切替は画面を作り直さずに行う（先に選んだ写真や入力を消さないため）
+    const select = form.store;
+    select.addEventListener('change', async () => {
+      const next = stores.find((s) => s.id === select.value);
+      const saveBtn = form.querySelector('[type=submit]');
+      select.disabled = true;
+      saveBtn.disabled = true;
+      try {
+        const r = await api.getRecords(productId, next.id);
+        store = next;
+        latest = r.latest; // 競合検知の基準を切替先の店舗に合わせる
+        form.querySelector('[data-replace-note]').hidden = !latest;
+        if (latest) {
+          if (!form.volume.value.trim()) form.volume.value = Number(latest.volume);
+          if (!form.quantity.value.trim() || form.quantity.value.trim() === '1') form.quantity.value = latest.quantity;
+          updatePreview();
+        }
+        history.replaceState(null, '', `#/products/${productId}/record?store=${encodeURIComponent(store.id)}&mode=new`);
+      } catch (e) {
+        select.value = store.id;
+        toast('店舗の記録を読み込めませんでした: ' + e.message, 'error');
+      } finally {
+        select.disabled = false;
+        saveBtn.disabled = false;
+      }
     });
   }
 
@@ -171,21 +200,37 @@ export async function render(el, params, ctx) {
   clearErrorOnInput(form);
   updatePreview();
 
-  // 画像選択 → 縮小
+  // 画像選択 → 縮小（写真欄は入力画面の先頭）
   const fileInput = form.image;
-  const newImageBox = form.querySelector('.new-image');
+  const picker = form.querySelector('.photo-picker');
+  const photoImg = picker.querySelector('.photo-img');
+  const placeholder = picker.querySelector('.photo-placeholder');
+  const changeHint = picker.querySelector('.photo-change');
+  const clearBtn = form.querySelector('[data-clear-image]');
+  const removeBox = form.removeImage;
   const status = form.querySelector('.image-status');
+  const showPhoto = (url) => {
+    photoImg.hidden = !url;
+    if (url) photoImg.src = url;
+    else photoImg.removeAttribute('src');
+    placeholder.hidden = !!url;
+    changeHint.hidden = !url;
+  };
   const clearImage = () => {
     imageBlob = null;
     fileInput.value = '';
-    newImageBox.hidden = true;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = null;
+    clearBtn.hidden = true;
+    picker.classList.remove('has-new');
+    showPhoto(currentImageUrl);
+    if (removeBox) removeBox.disabled = false;
+    picker.classList.toggle('will-remove', !!removeBox?.checked);
     status.textContent = '';
   };
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files[0];
-    if (!file) return clearImage();
+    if (!file) return;
     imageBusy = true;
     status.textContent = '画像を処理中…';
     try {
@@ -193,8 +238,14 @@ export async function render(el, params, ctx) {
       imageBlob = blob;
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       previewUrl = URL.createObjectURL(blob);
-      newImageBox.querySelector('img').src = previewUrl;
-      newImageBox.hidden = false;
+      showPhoto(previewUrl);
+      picker.classList.add('has-new');
+      picker.classList.remove('will-remove');
+      clearBtn.hidden = false;
+      if (removeBox) {
+        removeBox.checked = false;
+        removeBox.disabled = true; // 新しい写真を選んだら置き換え
+      }
       status.textContent = `${width}×${height}px / ${Math.round(blob.size / 1024)}KB に縮小しました`;
     } catch (e) {
       clearImage();
@@ -203,7 +254,8 @@ export async function render(el, params, ctx) {
       imageBusy = false;
     }
   });
-  form.querySelector('[data-clear-image]').addEventListener('click', clearImage);
+  clearBtn.addEventListener('click', clearImage);
+  removeBox?.addEventListener('change', () => picker.classList.toggle('will-remove', removeBox.checked));
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();

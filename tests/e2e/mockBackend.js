@@ -63,7 +63,7 @@ export async function deleteStore(id) {
   return { imageCleanupFailed: !removeImages(imagePaths) };
 }
 export async function listProducts() {
-  return clone(db.products).sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({ ...p, storeCount: db.records.filter((r) => r.product_id === p.id && r.slot === 'latest').length }));
+  return clone(db.products).sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({ ...p, price_records: clone(db.records.filter((r) => r.product_id === p.id)) }));
 }
 export async function getProduct(id) { const p = db.products.find((x) => x.id === id); return p ? clone(p) : null; }
 export async function createProduct({ name, unit }) { const p = { id: uid(), name, unit, updated_at: now() }; db.products.push(p); return clone(p); }
