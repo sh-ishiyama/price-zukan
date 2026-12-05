@@ -1,11 +1,12 @@
 -- =====================================================================
--- 日用品価格図鑑 : Supabase スキーマ（v4）
+-- 日用品価格図鑑 : Supabase スキーマ（v5）
 -- Supabase ダッシュボード > SQL Editor に貼り付けて実行する。
--- 新規環境でも、既存環境（v1 〜 v3）の再実行でも使える（登録済みのデータは移行して残す）。
+-- 新規環境でも、既存環境（v1 〜 v4）の再実行でも使える（登録済みのデータは移行して残す）。
 --
 -- v2: クーポン①②の併用
 -- v3: 割引を最大5件のリスト（適用ON/OFF・並び順＝適用順）に変更、商品×店舗の取扱（product_stores）を追加
 -- v4: 商品ごとのサイズ（product_sizes。例: 通常・大容量）を追加。価格履歴は 商品×店舗×サイズ ごとに最新と前回
+-- v5: 記録を別の店舗・サイズへ移す関数 move_price_record を追加（店舗を間違えて記録したときの修正用）
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
@@ -410,6 +411,79 @@ begin
 end;
 $$;
 
+-- 記録を別の店舗・サイズへ移す（店舗を間違えて記録したときの修正用）。
+--   移した記録は移動先の「最新」になる。移動先の最新は前回になり、移動先の前回（と画像）は削除される。
+--   移動元では、移したのが最新なら前回が最新に戻る。
+-- p_expected_updated_at は移す記録の、p_expected_target_latest_updated_at は移動先の最新の updated_at（無ければ null）。
+-- 戻り値の removed_image_path は削除された移動先の前回の画像。クライアントが保存成功後に Storage から消す。
+create or replace function public.move_price_record(
+  p_record_id uuid,
+  p_expected_updated_at timestamptz,
+  p_store_id uuid,
+  p_size_id uuid,
+  p_expected_target_latest_updated_at timestamptz
+)
+returns jsonb
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_rec     public.price_records;
+  v_target  public.price_records;
+  v_removed text;
+begin
+  select * into v_rec from public.price_records where id = p_record_id for update;
+  if not found or v_rec.updated_at <> p_expected_updated_at then
+    raise exception 'CONFLICT' using errcode = 'PT409', hint = '他の端末で更新されています';
+  end if;
+  if v_rec.store_id = p_store_id and v_rec.size_id = p_size_id then
+    return jsonb_build_object('record', to_jsonb(v_rec), 'removed_image_path', null);
+  end if;
+
+  insert into public.product_stores (product_id, store_id)
+  values (v_rec.product_id, p_store_id)
+  on conflict do nothing;
+
+  select * into v_target
+    from public.price_records
+   where product_id = v_rec.product_id and store_id = p_store_id and size_id = p_size_id and slot = 'latest'
+   for update;
+  if found then
+    if p_expected_target_latest_updated_at is null or v_target.updated_at <> p_expected_target_latest_updated_at then
+      raise exception 'CONFLICT' using errcode = 'PT409', hint = '他の端末で更新されています';
+    end if;
+  elsif p_expected_target_latest_updated_at is not null then
+    raise exception 'CONFLICT' using errcode = 'PT409', hint = '他の端末で更新されています';
+  end if;
+
+  -- 移動先: 前回を削除 → 最新を前回へ
+  delete from public.price_records
+   where product_id = v_rec.product_id and store_id = p_store_id and size_id = p_size_id and slot = 'previous'
+  returning image_path into v_removed;
+  if v_target.id is not null then
+    update public.price_records set slot = 'previous' where id = v_target.id;
+  end if;
+
+  -- 記録を移す（移動先の最新になる）
+  update public.price_records
+     set store_id = p_store_id, size_id = p_size_id, slot = 'latest'
+   where id = p_record_id
+  returning * into v_target;
+
+  -- 移動元: 移したのが最新なら、前回を最新に戻す
+  if v_rec.slot = 'latest' then
+    update public.price_records set slot = 'latest'
+     where product_id = v_rec.product_id and store_id = v_rec.store_id and size_id = v_rec.size_id and slot = 'previous';
+  end if;
+
+  return jsonb_build_object('record', to_jsonb(v_target), 'removed_image_path', v_removed);
+exception
+  when unique_violation then
+    raise exception 'CONFLICT' using errcode = 'PT409', hint = '他の端末で更新されています';
+end;
+$$;
+
 -- サイズを削除する。そのサイズの価格記録も削除され、消えた画像のパスを返す。最後の1つは消せない。
 create or replace function public.delete_product_size(p_size_id uuid)
 returns text[]
@@ -483,6 +557,8 @@ grant select, insert, update, delete on public.stores, public.products, public.p
 
 revoke execute on function public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, jsonb, text, text, text, uuid) from public, anon;
 grant  execute on function public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, jsonb, text, text, text, uuid) to authenticated;
+revoke execute on function public.move_price_record(uuid, timestamptz, uuid, uuid, timestamptz) from public, anon;
+grant  execute on function public.move_price_record(uuid, timestamptz, uuid, uuid, timestamptz) to authenticated;
 revoke execute on function public.delete_product_size(uuid) from public, anon;
 grant  execute on function public.delete_product_size(uuid) to authenticated;
 revoke execute on function public.unlink_product_store(uuid, uuid) from public, anon;

@@ -96,7 +96,7 @@ export async function render(el, params, ctx) {
     <form class="card form record-form" novalidate>
       <p class="product-name">${esc(product.name)}</p>
       ${mode === 'new' ? `<p class="note" data-replace-note ${latest ? '' : 'hidden'}>保存すると現在の「最新」が「前回」になり、それまでの「前回」の記録と画像は削除されます。</p>` : ''}
-      ${mode === 'edit' ? `<p class="note">${slotLabel}の記録を書き換えます。${slot === 'previous' ? '最新' : '前回'}の記録は変更されません。</p>` : ''}
+      ${mode === 'edit' ? `<p class="note">${slotLabel}の記録を書き換えます。${slot === 'previous' ? '最新' : '前回'}の記録は変更されません。店舗を間違えたときは、下の「店舗」を選び直して保存すると記録を移せます。</p>` : ''}
       <div class="image-field">
         <label class="photo-picker">
           <input name="image" type="file" accept="image/*,.heic,.heif" class="visually-hidden">
@@ -115,7 +115,7 @@ export async function render(el, params, ctx) {
         <small class="muted image-status">${src?.image_path && !currentImageUrl ? '現在の写真を表示できません' : ''}</small>
       </div>
       <label>店舗
-        <select name="store" ${mode === 'edit' ? 'disabled' : ''}>
+        <select name="store">
           ${[
             [linkedStores, '取扱店舗'],
             [otherStores, 'その他の店舗（保存すると取扱店舗に追加）'],
@@ -130,7 +130,7 @@ export async function render(el, params, ctx) {
         </select>
       </label>
       <label>サイズ
-        <select name="size" ${mode === 'edit' ? 'disabled' : ''}>
+        <select name="size">
           ${sizes.map((z) => `<option value="${esc(z.id)}" ${z.id === size.id ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}
           ${mode === 'new' ? '<option value="__new">＋ 新しいサイズを追加</option>' : ''}
         </select>
@@ -139,6 +139,7 @@ export async function render(el, params, ctx) {
         <input name="newSize" type="text" maxlength="${MAX_SIZE_NAME}" placeholder="例: 大容量">
         <small class="field-error" data-error-for="newSize" hidden></small>
       </label>
+      ${mode === 'edit' ? '<p class="note move-note" hidden></p>' : ''}
       <label>通常価格（税込） <span class="req">必須</span>
         <div class="row"><input name="regularPrice" type="text" inputmode="numeric" value="${esc(src?.regular_price ?? '')}" placeholder="例: 698"><span class="suffix">円</span></div>
         <small class="field-error" data-error-for="regularPrice" hidden></small>
@@ -227,6 +228,45 @@ export async function render(el, params, ctx) {
     };
     storeSelect.addEventListener('change', reload);
     sizeSelect.addEventListener('change', reload);
+  }
+
+  // 修正時に店舗・サイズを選び直すと、保存時にその記録を移す（移動先の最新になる）
+  let moveTo = null; // { store, size, latest, previous }
+  if (mode === 'edit') {
+    const storeSelect = form.store;
+    const sizeSelect = form.size;
+    const moveNote = form.querySelector('.move-note');
+    const reloadTarget = async () => {
+      const nextStore = stores.find((s) => s.id === storeSelect.value);
+      const nextSize = sizes.find((z) => z.id === sizeSelect.value);
+      if (nextStore.id === target.store_id && nextSize.id === target.size_id) {
+        moveTo = null;
+        moveNote.hidden = true;
+        return;
+      }
+      const saveBtn = form.querySelector('[type=submit]');
+      storeSelect.disabled = sizeSelect.disabled = saveBtn.disabled = true;
+      try {
+        const r = await api.getRecords(productId, nextStore.id, nextSize.id);
+        moveTo = { store: nextStore, size: nextSize, latest: r.latest, previous: r.previous };
+        const where = sizes.length > 1 ? `${nextStore.name}・${nextSize.name}` : nextStore.name;
+        moveNote.textContent = [
+          `保存すると、この記録を「${where}」の最新に移します。`,
+          r.latest ? '移動先の今の最新は前回になります。' : '',
+          r.previous ? '移動先の今の前回の記録（と画像）は削除されます。' : '',
+          slot === 'latest' && recs.previous ? '元の店舗では前回の記録が最新に戻ります。' : '',
+        ].join('');
+        moveNote.hidden = false;
+      } catch (e) {
+        storeSelect.value = moveTo ? moveTo.store.id : target.store_id;
+        sizeSelect.value = moveTo ? moveTo.size.id : target.size_id;
+        toast('移動先の記録を読み込めませんでした: ' + e.message, 'error');
+      } finally {
+        storeSelect.disabled = sizeSelect.disabled = saveBtn.disabled = false;
+      }
+    };
+    storeSelect.addEventListener('change', reloadTarget);
+    sizeSelect.addEventListener('change', reloadTarget);
   }
 
   const updatePreview = () => {
@@ -380,6 +420,7 @@ export async function render(el, params, ctx) {
       form.querySelector('[aria-invalid]')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return toast('入力内容を確認してください', 'error');
     }
+    if (moveTo?.previous && !confirm(`移動先「${moveTo.store.name}」の今の前回の記録（と画像）が削除されます。元に戻せません。よろしいですか？`)) return;
     const btn = form.querySelector('[type=submit]');
     btn.disabled = true;
     btn.textContent = '保存中…';
@@ -401,6 +442,23 @@ export async function render(el, params, ctx) {
       } else {
         const imageAction = imageBlob ? 'replace' : form.removeImage?.checked ? 'remove' : 'keep';
         result = await api.editRecord({ record: target, fields: v.value, imageAction, imageBlob });
+        if (moveTo) {
+          let moved;
+          try {
+            moved = await api.moveRecord({
+              record: result.record,
+              storeId: moveTo.store.id,
+              sizeId: moveTo.size.id,
+              expectedTargetLatestUpdatedAt: moveTo.latest ? moveTo.latest.updated_at : null,
+            });
+          } catch (err) {
+            // 内容の修正は保存済み。移動だけ失敗した
+            alert(`記録の内容は保存しましたが、店舗の変更に失敗しました。\n${err.message}`);
+            clearImage();
+            return ctx.navigate(`#/products/${productId}`);
+          }
+          result = { record: moved.record, imageCleanupFailed: result.imageCleanupFailed || moved.imageCleanupFailed };
+        }
       }
       if (result.imageCleanupFailed) toast('保存しました（古い画像ファイルの削除に失敗しました。記録は正しく保存されています）', 'warn');
       else toast('保存しました');

@@ -4,7 +4,7 @@ set role authenticated;
 
 do $$
 declare
-  p uuid; p2 uuid; z1 uuid; z2 uuid; s1 uuid; s2 uuid; s3 uuid; r jsonb; r2 jsonb; r3 jsonb; t timestamptz; cnt int; rec record; paths text[];
+  p uuid; p2 uuid; z1 uuid; z2 uuid; m1 jsonb; m2 jsonb; s1 uuid; s2 uuid; s3 uuid; r jsonb; r2 jsonb; r3 jsonb; t timestamptz; cnt int; rec record; paths text[];
   d_yen_pct jsonb := '[{"type":"yen","value":50,"applied":true},{"type":"percent","value":10,"applied":true},{"type":"yen","value":100,"applied":false}]';
 begin
   insert into stores(name, kind, sort_order) values ('ドラッグA', 'store', 1) returning id into s1;
@@ -104,6 +104,38 @@ begin
   paths := unlink_product_store(p2, s3);
   assert paths = '{}', 'unlink without records';
 
+  -- v5: 記録を別の店舗へ移す。移した記録は移動先の最新、移動元では前回が最新に戻る
+  select count(*) into cnt from price_records where product_id = p2; assert cnt = 0;
+  m1 := record_new_price(p2, s1, null, 500, 10, 1, '[]', '2026-11', null, 'm/1.jpg');
+  m2 := record_new_price(p2, s1, (m1->'record'->>'updated_at')::timestamptz, 450, 10, 1, '[]', '2026-12', null, 'm/2.jpg');
+  begin
+    perform move_price_record((m2->'record'->>'id')::uuid, (m1->'record'->>'updated_at')::timestamptz, s3, first_size_id(p2), null);
+    assert false, 'stale record must conflict';
+  exception when sqlstate 'PT409' then null;
+  end;
+  r := move_price_record((m2->'record'->>'id')::uuid, (m2->'record'->>'updated_at')::timestamptz, s3, first_size_id(p2), null);
+  assert (r->'record'->>'store_id')::uuid = s3 and r->'record'->>'slot' = 'latest', 'moved to target latest';
+  assert r->>'removed_image_path' is null;
+  select * into rec from price_records where product_id = p2 and store_id = s1;
+  assert rec.slot = 'latest' and rec.regular_price = 500, 'source previous promoted';
+  select count(*) into cnt from price_records where product_id = p2 and store_id = s1; assert cnt = 1;
+  -- 移動先に最新・前回がある場合: 移動先の前回が削除され画像が返る。期待した最新と違えば競合
+  r2 := record_new_price(p2, s3, (r->'record'->>'updated_at')::timestamptz, 430, 10, 1, '[]', '2026-12', null, null);
+  begin
+    perform move_price_record(rec.id, rec.updated_at, s3, first_size_id(p2), (r->'record'->>'updated_at')::timestamptz);
+    assert false, 'stale target must conflict';
+  exception when sqlstate 'PT409' then null;
+  end;
+  r3 := move_price_record(rec.id, rec.updated_at, s3, first_size_id(p2), (r2->'record'->>'updated_at')::timestamptz);
+  assert r3->>'removed_image_path' = 'm/2.jpg', 'target previous image removed';
+  select count(*) into cnt from price_records where product_id = p2 and store_id = s1; assert cnt = 0, 'source empty';
+  select regular_price into cnt from price_records where product_id = p2 and store_id = s3 and slot = 'previous'; assert cnt = 430;
+  -- 取扱の無い店舗へ移すと取扱も登録される
+  r := move_price_record((r3->'record'->>'id')::uuid, (r3->'record'->>'updated_at')::timestamptz, s2, first_size_id(p2), null);
+  select count(*) into cnt from product_stores where product_id = p2 and store_id = s2; assert cnt = 1, 'move links store';
+  select * into rec from price_records where product_id = p2 and store_id = s3;
+  assert rec.slot = 'latest' and rec.regular_price = 430, 'previous promoted again';
+
   -- v4: 商品を作ると「通常」サイズが1つでき、サイズ指定なしの記録はそこに入る
   select count(*) into cnt from product_sizes where product_id = p; assert cnt = 1, 'default size created';
   select id into z1 from product_sizes where product_id = p and name = '通常';
@@ -172,6 +204,11 @@ begin
   begin
     perform count(*) from product_sizes;
     assert false, 'anon must not read product_sizes';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform move_price_record(gen_random_uuid(), now(), gen_random_uuid(), gen_random_uuid(), null);
+    assert false, 'anon must not execute move';
   exception when insufficient_privilege then null;
   end;
   begin

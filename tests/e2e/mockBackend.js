@@ -167,6 +167,26 @@ export async function editRecord({ record, fields, imageAction, imageBlob }) {
   const imageCleanupFailed = imageAction !== 'keep' && record.image_path ? !removeImages([record.image_path]) : false;
   return { record: clone(r), imageCleanupFailed };
 }
+export async function moveRecord({ record, storeId, sizeId, expectedTargetLatestUpdatedAt }) {
+  const r = db.records.find((x) => x.id === record.id && x.updated_at === record.updated_at);
+  if (!r) throw new ConflictError();
+  if (r.store_id === storeId && r.size_id === sizeId) return { record: clone(r), imageCleanupFailed: false };
+  const at = (slot) => db.records.find((x) => x.product_id === r.product_id && x.store_id === storeId && x.size_id === sizeId && x.slot === slot);
+  const target = at('latest');
+  if ((target && target.updated_at !== expectedTargetLatestUpdatedAt) || (!target && expectedTargetLatestUpdatedAt)) throw new ConflictError();
+  if (!hasLink(r.product_id, storeId)) db.links.push({ product_id: r.product_id, store_id: storeId });
+  const prev = at('previous');
+  if (prev) db.records = db.records.filter((x) => x !== prev);
+  if (target) Object.assign(target, { slot: 'previous', updated_at: now() });
+  const from = { store_id: r.store_id, size_id: r.size_id, slot: r.slot };
+  Object.assign(r, { store_id: storeId, size_id: sizeId, slot: 'latest', updated_at: now() });
+  if (from.slot === 'latest') {
+    const back = db.records.find((x) => x.product_id === r.product_id && x.store_id === from.store_id && x.size_id === from.size_id && x.slot === 'previous');
+    if (back) Object.assign(back, { slot: 'latest', updated_at: now() });
+  }
+  const imageCleanupFailed = prev?.image_path ? !removeImages([prev.image_path]) : false;
+  return { record: clone(r), imageCleanupFailed };
+}
 function upload(productId, storeId, blob) {
   const path = `${productId}/${storeId}/${uid()}.jpg`;
   db.storage.set(path, { url: URL.createObjectURL(blob), size: blob.size, type: blob.type });

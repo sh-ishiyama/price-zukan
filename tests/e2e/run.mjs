@@ -247,7 +247,7 @@ try {
     await storeCard('ドラッグA').locator('text=最新を修正').click();
     await page.waitForSelector('.record-form');
     assert.equal(await page.inputValue('[name=regularPrice]'), '2200');
-    assert.equal(await page.isDisabled('[name=store]'), true);
+    assert.equal(await page.isDisabled('[name=store]'), false, '修正時も店舗を選び直せる（記録の移動）');
     await page.fill('[name=regularPrice]', '2150');
     await fillRecord({ discounts: [['percent', 10]], image: await makeImage(600, 600, 'green') });
     await save();
@@ -495,6 +495,40 @@ try {
     assert.equal(await page.locator('.size-block').count(), 0);
     const left = await mock((pid) => ({ sizes: window.__mock.db.sizes.filter((z) => z.product_id === pid).map((z) => z.name), recs: window.__mock.db.records.filter((r) => r.product_id === pid).length }), tp);
     assert.deepEqual(left, { sizes: ['12ロール'], recs: 2 });
+  });
+  await step('店舗を間違えた記録を、修正画面で別の店舗へ移す', async () => {
+    const tp = await mock(() => window.__mock.db.products.find((p) => p.name === 'トイレットペーパー').id);
+    const superB = await storeIdOf('スーパーB 本店');
+    await page.goto(`${base}/#/products/${tp}`);
+    await page.waitForSelector('.store-card .rec-compare');
+    await page.locator('.store-card', { hasText: 'スーパーB 本店' }).locator('text=最新を修正').click();
+    await page.waitForSelector('[name=store]');
+    assert.equal(await page.isVisible('.move-note'), false);
+    await page.selectOption('[name=store]', { label: '通販C（ECサイト）' });
+    await page.waitForSelector('.move-note:not([hidden])');
+    const note = await page.textContent('.move-note');
+    assert.match(note, /「通販C」の最新に移します/);
+    assert.match(note, /元の店舗では前回の記録が最新に戻ります/);
+    assert.ok(!/削除/.test(note), '移動先に記録が無ければ削除はない');
+    await shot('11-move-record');
+    // 元に戻すと注意書きが消える
+    await page.selectOption('[name=store]', { label: 'スーパーB 本店（実店舗）' });
+    await page.waitForSelector('.move-note[hidden]', { state: 'attached' });
+    await page.selectOption('[name=store]', { label: '通販C（ECサイト）' });
+    await page.waitForSelector('.move-note:not([hidden])');
+    await page.fill('[name=eventName]', '移動テスト');
+    await save();
+    await page.waitForURL(new RegExp(`#/products/${tp}$`));
+    await page.waitForSelector('.store-card .rec-compare');
+    assert.deepEqual(await cardNames(), ['通販C', 'スーパーB 本店'], '移動先が取扱店舗に加わる');
+    const c = storeCard('通販C');
+    assert.match(await c.locator('.rec.latest').textContent(), /移動テスト/);
+    assert.match(await c.locator('.rec.latest').textContent(), /380/);
+    const b = storeCard('スーパーB 本店');
+    assert.match(await b.locator('.rec.latest').textContent(), /398/, '前回が最新に戻る');
+    assert.match(await b.locator('.rec-empty').textContent(), /記録なし/);
+    const n = await mock((args) => window.__mock.db.records.filter((r) => r.product_id === args.tp && r.store_id === args.superB).length, { tp, superB });
+    assert.equal(n, 1);
   });
   await step('ログアウト', async () => {
     dialogs.length = 0;

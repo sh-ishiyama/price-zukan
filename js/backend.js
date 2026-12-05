@@ -338,6 +338,25 @@ export async function editRecord({ record, fields, imageAction, imageBlob }) {
   return { record: rows[0], imageCleanupFailed };
 }
 
+/**
+ * 記録を別の店舗・サイズへ移す（移動先の最新になる）。移動先の前回は画像ごと削除され、
+ * 移動元では移したのが最新なら前回が最新に戻る。画像は DB 更新成功後に消す。
+ */
+export async function moveRecord({ record, storeId, sizeId, expectedTargetLatestUpdatedAt }) {
+  const result = await run(
+    sb().rpc('move_price_record', {
+      p_record_id: record.id,
+      p_expected_updated_at: record.updated_at,
+      p_store_id: storeId,
+      p_size_id: sizeId,
+      p_expected_target_latest_updated_at: expectedTargetLatestUpdatedAt,
+    }),
+  );
+  let imageCleanupFailed = false;
+  if (result.removed_image_path) imageCleanupFailed = !(await removeImages([result.removed_image_path]));
+  return { record: result.record, imageCleanupFailed };
+}
+
 // ---------------------------------------------------------------------
 // 画像（非公開バケット + 署名付きURL）
 // ---------------------------------------------------------------------
