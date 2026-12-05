@@ -131,6 +131,13 @@ try {
   });
   await step('価格登録1件目（クーポン2種・画像）', async () => {
     await fillRecord({ c1: ['percent', 15], c2: ['yen', 500], event: '5のつく日', image: await makeImage(3000, 2000, 'red') });
+    assert.equal(await page.isChecked('[name=couponsStacked]'), true, '新規記録はクーポン2つで併用が既定ON');
+    assert.match(await page.textContent('.preview'), /①②併用 ¥1,683 → ¥1,183/);
+    await page.uncheck('[name=couponsStacked]'); // このテストでは個別表示を確認する
+    await page.selectOption('[name=coupon2Type]', 'percent');
+    await page.selectOption('[name=coupon2Type]', 'yen');
+    assert.equal(await page.isChecked('[name=couponsStacked]'), false, '利用者が外した選択は種別を変えても維持');
+    assert.ok(!/併用/.test(await page.textContent('.preview')));
     const pv = await page.textContent('.preview');
     assert.match(pv, /¥1,683/);
     assert.match(pv, /1\.4円\/mL/);

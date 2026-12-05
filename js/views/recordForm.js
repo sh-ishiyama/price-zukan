@@ -111,7 +111,7 @@ export async function render(el, params, ctx) {
       ${couponFields(1, src)}
       ${couponFields(2, src)}
       <div class="stack-field">
-        <label class="check"><input type="checkbox" name="couponsStacked" ${src?.coupons_stacked ? 'checked' : ''} ${src?.coupon1_type && src?.coupon2_type ? '' : 'disabled'}> クーポン①と②を併用する（①を使った後の価格に②を適用）</label>
+        <label class="check"><input type="checkbox" name="couponsStacked" ${src?.coupon1_type && src?.coupon2_type ? (src.coupons_stacked ? 'checked' : '') : 'disabled'}> クーポン①と②を併用する（①を使った後の価格に②を適用）</label>
         <small class="field-error" data-error-for="couponsStacked" hidden></small>
       </div>
       <div class="preview" aria-live="polite"></div>
@@ -199,10 +199,18 @@ export async function render(el, params, ctx) {
     preview.innerHTML = `<div class="pv-title">計算結果（${esc(vol)}${esc(unit)} × ${esc(qty)} = ${esc(+(vol * qty).toFixed(3))}${esc(unit)}）</div>${lines.join('')}`;
   };
 
-  // 併用チェックはクーポンが2つ選ばれているときだけ有効
+  // 併用チェックはクーポンが2つ選ばれているときだけ有効。
+  // 新規記録では既定で併用ON、修正時は保存済みの設定を引き継ぐ。利用者が切り替えたらその選択を覚えておく。
+  let stackPref = src ? !!src.coupons_stacked : true;
+  form.couponsStacked.addEventListener('change', () => {
+    stackPref = form.couponsStacked.checked;
+    updatePreview();
+  });
   const syncStackBox = () => {
     const both = !!(form.coupon1Type.value && form.coupon2Type.value);
+    const wasDisabled = form.couponsStacked.disabled;
     form.couponsStacked.disabled = !both;
+    if (both && wasDisabled) form.couponsStacked.checked = stackPref;
     if (!both) {
       form.couponsStacked.checked = false;
       form.querySelector('[data-error-for="couponsStacked"]').hidden = true;
