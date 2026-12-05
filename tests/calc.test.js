@@ -10,6 +10,7 @@ import {
   formatUnitPrice,
   normalizeForSearch,
   currentYearMonth,
+  pickThumbnail,
 } from '../js/calc.js';
 
 test('％引きは割引額の円未満を切り捨てる', () => {
@@ -110,4 +111,25 @@ test('表示・検索ヘルパー', () => {
   assert.equal(normalizeForSearch('シャンプー'), normalizeForSearch('しゃんぷー'));
   assert.equal(normalizeForSearch('ＡＢＣ'), 'abc');
   assert.equal(currentYearMonth(new Date(2026, 0, 5)), '2026-01');
+});
+
+test('サムネイルは最新記録のうち単価がいちばん安いものの画像', () => {
+  const rec = (store, slot, price, volume, image_path, updated_at, discounts = []) =>
+    ({ store_id: store, slot, regular_price: price, volume, quantity: 1, discounts, image_path, updated_at });
+  const records = [
+    rec('A', 'latest', 1000, 500, 'a.jpg', '2026-12-03'), // 2円
+    rec('B', 'latest', 1200, 1000, 'b.jpg', '2026-12-01'), // 1.2円
+    rec('C', 'latest', 1500, 1000, 'c.jpg', '2026-12-02', [{ type: 'percent', value: 50, applied: true }]), // 割引後 0.75円
+    rec('D', 'latest', 100, 1000, null, '2026-12-04'), // 最安だが画像なし
+    rec('B', 'previous', 10, 1000, 'old.jpg', '2026-11-01'), // 前回は対象外
+  ];
+  assert.equal(pickThumbnail(records), 'c.jpg');
+  // 未適用の割引は考慮しない
+  records[2].discounts[0].applied = false;
+  assert.equal(pickThumbnail(records), 'b.jpg');
+  // 同じ単価なら新しい方
+  assert.equal(pickThumbnail([rec('A', 'latest', 100, 100, 'x.jpg', '2026-01-01'), rec('B', 'latest', 200, 200, 'y.jpg', '2026-02-01')]), 'y.jpg');
+  // 最新に画像がなければ前回の画像
+  assert.equal(pickThumbnail([rec('A', 'latest', 100, 1, null, '2026-02-01'), rec('A', 'previous', 100, 1, 'p.jpg', '2026-01-01')]), 'p.jpg');
+  assert.equal(pickThumbnail([]), null);
 });

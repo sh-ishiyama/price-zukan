@@ -1,23 +1,16 @@
 import * as api from '../backend.js';
-import { effectivePrice, formatUnitPrice, formatYen, normalizeForSearch } from '../calc.js';
+import { effectivePrice, formatUnitPrice, formatYen, normalizeForSearch, pickThumbnail } from '../calc.js';
 import { esc, errorView, loading, setTitle } from '../ui.js';
 
 const MAX_STORES_IN_CARD = 3;
 let lastQuery = '';
-
-/** サムネイルにする画像: 最新の記録の画像を優先し、その中で更新日時が新しいもの */
-function thumbnailPath(records) {
-  const withImage = records.filter((r) => r.image_path);
-  withImage.sort((a, b) => (a.slot === b.slot ? (a.updated_at < b.updated_at ? 1 : -1) : a.slot === 'latest' ? -1 : 1));
-  return withImage[0]?.image_path || null;
-}
 
 function card(p, stores, urls) {
   const records = p.price_records || [];
   const latestByStore = new Map(records.filter((r) => r.slot === 'latest').map((r) => [r.store_id, r]));
   const registered = stores.filter((s) => latestByStore.has(s.id));
   const shown = registered.slice(0, MAX_STORES_IN_CARD);
-  const thumb = thumbnailPath(records);
+  const thumb = pickThumbnail(records);
   const url = thumb ? urls.get(thumb) : null;
   const prices = shown
     .map((s) => {
@@ -47,7 +40,7 @@ export async function render(el, _params, ctx) {
   let products, stores, urls;
   try {
     [products, stores] = await Promise.all([api.listProducts(), api.listStores()]);
-    urls = await api.signedUrls(products.map((p) => thumbnailPath(p.price_records || [])));
+    urls = await api.signedUrls(products.map((p) => pickThumbnail(p.price_records || [])));
   } catch (e) {
     return errorView(el, e, () => render(el, _params, ctx));
   }

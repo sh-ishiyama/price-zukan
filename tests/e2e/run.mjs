@@ -214,6 +214,13 @@ try {
     assert.match(await card.locator('.rec.previous').textContent(), /割引後（15%引き → 500円引き）/);
     assert.equal(await card.locator('img').count(), 2);
     await shot('04-detail-compare');
+    // 一覧のサムネイルは単価がいちばん安い記録の写真（ドラッグA 1.75円 より 通販C 1.5円）
+    const cheapUrl = await mock(() => { const c = window.__mock.db.stores.find((s) => s.name === '通販C'); const r = window.__mock.db.records.find((x) => x.store_id === c.id && x.slot === 'latest'); return window.__mock.db.storage.get(r.image_path).url; });
+    await page.goto(`${base}/#/`);
+    await page.waitForSelector('.product-card img.pc-thumb');
+    assert.equal(await page.getAttribute('.product-card img.pc-thumb', 'src'), cheapUrl, 'cheapest thumbnail');
+    await page.goto(`${base}/#/products/${productId}`);
+    await page.waitForSelector('.store-card');
   });
   await step('3件目: 最古の記録と画像が削除される', async () => {
     img2 = await mock((pid) => window.__mock.db.records.find((r) => r.product_id === pid && r.regular_price === 2100).image_path, productId);

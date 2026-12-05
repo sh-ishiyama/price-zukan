@@ -194,6 +194,23 @@ export function effectivePrice(rec) {
     : { price: d.regular.price, unit: d.regular.unit, discounted: false };
 }
 
+/**
+ * 商品一覧のサムネイルにする画像。
+ * 各店舗の最新記録のうち画像のあるものから、単価（割引があれば割引後）がいちばん安い記録の画像を選ぶ。
+ * 同じ単価なら更新日時が新しい方。最新記録に画像が1枚もなければ、前回記録の画像（新しい順）を使う。
+ */
+export function pickThumbnail(records) {
+  const withImage = (records || []).filter((r) => r.image_path);
+  const newer = (a, b) => (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0);
+  const latest = withImage
+    .filter((r) => r.slot === 'latest')
+    .map((r) => ({ r, unit: effectivePrice(r).unit ?? Infinity }))
+    .sort((a, b) => a.unit - b.unit || newer(a.r, b.r));
+  if (latest.length) return latest[0].r.image_path;
+  const prev = withImage.filter((r) => r.slot !== 'latest').sort(newer);
+  return prev[0]?.image_path || null;
+}
+
 /** 検索用の正規化（全角半角・大文字小文字・カタカナ/ひらがなを同一視） */
 export function normalizeForSearch(s) {
   return String(s ?? '')
