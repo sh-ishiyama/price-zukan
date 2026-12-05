@@ -44,6 +44,7 @@ jobs:
           mkdir -p _site
           cp -r index.html css js _site/
           node scripts/generate-config.mjs _site/config.js
+          node scripts/stamp-version.mjs _site "${GITHUB_SHA::12}"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

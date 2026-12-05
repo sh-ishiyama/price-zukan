@@ -13,11 +13,13 @@ const SHOTS = process.env.SHOTS_DIR || path.join(ROOT, 'tests/e2e/screenshots');
 fs.mkdirSync(SHOTS, { recursive: true });
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+// SITE_DIR を指定すると、公開用にビルドしたディレクトリ（版スタンプ済み）を対象にする
+const SITE = path.resolve(process.env.SITE_DIR || ROOT);
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (p === '/') p = '/index.html';
-  const file = path.join(ROOT, p);
-  if (!file.startsWith(ROOT) || !fs.existsSync(file)) { res.writeHead(404); return res.end(); }
+  const file = path.join(SITE, p);
+  if (!file.startsWith(SITE) || !fs.existsSync(file)) { res.writeHead(404); return res.end(); }
   res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream' });
   fs.createReadStream(file).pipe(res);
 });
@@ -30,8 +32,8 @@ const context = await browser.newContext({
   userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
 });
 const page = await context.newPage();
-await page.route('**/js/backend.js', (r) => r.fulfill({ path: path.join(ROOT, 'tests/e2e/mockBackend.js'), contentType: 'text/javascript' }));
-await page.route('**/config.js', (r) => r.fulfill({ body: 'window.APP_CONFIG={}', contentType: 'text/javascript' }));
+await page.route(/\/js\/backend\.js(\?.*)?$/, (r) => r.fulfill({ path: path.join(ROOT, 'tests/e2e/mockBackend.js'), contentType: 'text/javascript' }));
+await page.route(/\/config\.js(\?.*)?$/, (r) => r.fulfill({ body: 'window.APP_CONFIG={}', contentType: 'text/javascript' }));
 const consoleErrors = [];
 page.on('pageerror', (e) => consoleErrors.push(e.message));
 page.on('console', (m) => m.type() === 'error' && consoleErrors.push(m.text()));
