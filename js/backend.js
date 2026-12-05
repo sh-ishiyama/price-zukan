@@ -1,5 +1,6 @@
 // データアクセス層。Supabase を直接呼ぶのはこのファイルだけ（E2Eテストではモックに差し替える）。
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
+import { sortSizes } from './calc.js';
 
 const BUCKET = 'price-images';
 const SIGNED_URL_TTL = 60 * 60; // 1時間
@@ -135,17 +136,24 @@ export async function deleteStore(id) {
 // ---------------------------------------------------------------------
 // 商品
 // ---------------------------------------------------------------------
-const LIST_RECORD_COLUMNS = 'store_id, slot, regular_price, volume, quantity, discounts, image_path, updated_at';
+const LIST_RECORD_COLUMNS = 'store_id, size_id, slot, regular_price, volume, quantity, discounts, image_path, updated_at';
 
 /**
  * 商品一覧。各商品に、価格記録（一覧表示に必要な列だけ）を price_records、
- * 取扱店舗を storeIds として含める。
+ * 取扱店舗を storeIds、サイズ（表示順）を sizes として含める。
  */
 export async function listProducts() {
   const rows = await run(
-    sb().from('products').select(`id, name, unit, updated_at, price_records(${LIST_RECORD_COLUMNS}), product_stores(store_id)`).order('name'),
+    sb()
+      .from('products')
+      .select(`id, name, unit, updated_at, price_records(${LIST_RECORD_COLUMNS}), product_stores(store_id), product_sizes(${SIZE_COLUMNS})`)
+      .order('name'),
   );
-  return rows.map(({ product_stores: links, ...p }) => ({ ...p, storeIds: (links || []).map((l) => l.store_id) }));
+  return rows.map(({ product_stores: links, product_sizes: sizes, ...p }) => ({
+    ...p,
+    storeIds: (links || []).map((l) => l.store_id),
+    sizes: sortSizes(sizes || []),
+  }));
 }
 
 export async function getProduct(id) {
@@ -154,6 +162,41 @@ export async function getProduct(id) {
 
 export async function createProduct({ name, unit }) {
   return run(sb().from('products').insert({ name, unit }).select().single());
+}
+
+// ---------------------------------------------------------------------
+// サイズ（同じ商品の容量違い。商品には必ず1つ以上ある）
+// ---------------------------------------------------------------------
+const SIZE_COLUMNS = 'id, product_id, name, sort_order, created_at, updated_at';
+
+export async function listSizes(productId) {
+  return sortSizes(await run(sb().from('product_sizes').select(SIZE_COLUMNS).eq('product_id', productId)));
+}
+
+export async function createSize(productId, name) {
+  const sizes = await listSizes(productId);
+  const sortOrder = sizes.reduce((m, z) => Math.max(m, z.sort_order), 0) + 1;
+  return run(sb().from('product_sizes').insert({ product_id: productId, name, sort_order: sortOrder }).select(SIZE_COLUMNS).single());
+}
+
+export async function renameSize(size, name) {
+  const rows = await run(sb().from('product_sizes').update({ name }).eq('id', size.id).eq('updated_at', size.updated_at).select(SIZE_COLUMNS));
+  if (!rows.length) throw new ConflictError();
+  return rows[0];
+}
+
+/** サイズの価格記録の件数（削除の確認用） */
+export async function sizeRecordCount(sizeIds) {
+  if (!sizeIds.length) return 0;
+  const rows = await run(sb().from('price_records').select('id').in('size_id', sizeIds));
+  return rows.length;
+}
+
+/** サイズを削除（その記録もDBで削除）。画像は削除成功後に消す。 */
+export async function deleteSize(sizeId) {
+  const paths = await run(sb().rpc('delete_product_size', { p_size_id: sizeId }));
+  const imageCleanupFailed = !(await removeImages(paths || []));
+  return { imageCleanupFailed };
 }
 
 // ---------------------------------------------------------------------
@@ -226,8 +269,8 @@ export async function listRecords(productId) {
   return run(sb().from('price_records').select('*').eq('product_id', productId));
 }
 
-export async function getRecords(productId, storeId) {
-  const rows = await run(sb().from('price_records').select('*').eq('product_id', productId).eq('store_id', storeId));
+export async function getRecords(productId, storeId, sizeId) {
+  const rows = await run(sb().from('price_records').select('*').eq('product_id', productId).eq('store_id', storeId).eq('size_id', sizeId));
   return {
     latest: rows.find((r) => r.slot === 'latest') || null,
     previous: rows.find((r) => r.slot === 'previous') || null,
@@ -239,7 +282,7 @@ export async function getRecords(productId, storeId) {
  * 画像: 先にアップロード → DB 保存 → 成功後に古い画像を削除。
  * DB 保存に失敗した場合はアップロードした画像を消す。古い画像の削除失敗は記録に影響させない。
  */
-export async function recordNewPrice({ productId, storeId, expectedLatestUpdatedAt, fields, imageBlob }) {
+export async function recordNewPrice({ productId, storeId, sizeId, expectedLatestUpdatedAt, fields, imageBlob }) {
   const imagePath = imageBlob ? await uploadImage(productId, storeId, imageBlob) : null;
   let result;
   try {
@@ -255,6 +298,7 @@ export async function recordNewPrice({ productId, storeId, expectedLatestUpdated
         p_year_month: fields.year_month,
         p_event_name: fields.event_name,
         p_image_path: imagePath,
+        p_size_id: sizeId,
       }),
     );
   } catch (e) {

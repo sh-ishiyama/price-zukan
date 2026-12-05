@@ -1,35 +1,33 @@
 import * as api from '../backend.js';
-import { effectivePrice, formatUnitPrice, formatYen, normalizeForSearch, pickThumbnail } from '../calc.js';
+import { cheapestLatest, effectivePrice, formatUnitPrice, formatYen, normalizeForSearch, pickThumbnail } from '../calc.js';
 import { esc, errorView, loading, setTitle } from '../ui.js';
 
-const MAX_STORES_IN_CARD = 3;
 let lastQuery = '';
 
+/** 商品カード。価格は、最新記録のうち単価がいちばん安い店舗（とサイズ）の1件だけを表示する */
 function card(p, stores, urls) {
   const records = p.price_records || [];
-  const latestByStore = new Map(records.filter((r) => r.slot === 'latest').map((r) => [r.store_id, r]));
-  const registered = stores.filter((s) => latestByStore.has(s.id));
-  const shown = registered.slice(0, MAX_STORES_IN_CARD);
+  const sizes = p.sizes || [];
+  const best = cheapestLatest(records, stores, sizes);
   const thumb = pickThumbnail(records);
   const url = thumb ? urls.get(thumb) : null;
-  const prices = shown
-    .map((s) => {
-      const sp = effectivePrice(latestByStore.get(s.id));
-      return `<li>
-        <span class="pc-store">${esc(s.name)}</span>
+  let priceHtml = '<span class="pc-empty">価格未登録</span>';
+  if (best) {
+    const sp = effectivePrice(best.record);
+    const sizeLabel = sizes.length > 1 && best.size ? `<small class="pc-size">${esc(best.size.name)}</small>` : '';
+    priceHtml = `<ul class="pc-prices"><li>
+        <span class="pc-store">${esc(best.store.name)}${sizeLabel}</span>
         <span class="pc-price">${sp.discounted ? '<span class="pc-tag">割引後</span>' : ''}${esc(formatYen(sp.price))}</span>
         <span class="pc-per">${esc(formatUnitPrice(sp.unit))}/${esc(p.unit)}</span>
-      </li>`;
-    })
-    .join('');
+      </li></ul>`;
+  }
   return `
     <li><a class="product-card" href="#/products/${esc(p.id)}">
       ${url ? `<img class="pc-thumb" src="${esc(url)}" alt="" loading="lazy">` : '<span class="pc-thumb none" aria-hidden="true">🧴</span>'}
       <span class="pc-body">
         <span class="pc-name">${esc(p.name)}</span>
         <span class="pc-unit">比較単位: ${esc(p.unit)}</span>
-        ${shown.length ? `<ul class="pc-prices">${prices}</ul>` : '<span class="pc-empty">価格未登録</span>'}
-        ${registered.length > shown.length ? `<span class="pc-more">ほか ${registered.length - shown.length} 店舗</span>` : ''}
+        ${priceHtml}
       </span>
     </a></li>`;
 }

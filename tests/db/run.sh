@@ -24,4 +24,15 @@ cat "$ROOT/tests/db/schema_v2.sql" "$ROOT/tests/db/migrate_v2.sql" | $RUN "${PSQ
 cat "$ROOT/supabase/schema.sql" | $RUN "${PSQL2[@]}"
 cat "$ROOT/supabase/schema.sql" | $RUN "${PSQL2[@]}"   # 移行後に再実行しても壊れないこと
 cat "$ROOT/tests/db/migrate_check.sql" | $RUN "${PSQL2[@]}"
+
+# v3 → 現行スキーマへの移行（本番の移行経路）
+$RUN psql -h "$WORK" -p 54329 -U postgres -d postgres -q -c "create database migr3" >/dev/null
+PSQL3=(psql -h "$WORK" -p 54329 -U postgres -d migr3 -v ON_ERROR_STOP=1 -q)
+sed -e '/^create role/d' "$ROOT/tests/db/stubs.sql" | $RUN "${PSQL3[@]}"
+cat "$ROOT/tests/db/schema_v3.sql" "$ROOT/tests/db/migrate_v3.sql" | $RUN "${PSQL3[@]}"
+cat "$ROOT/supabase/schema.sql" | $RUN "${PSQL3[@]}"
+cat "$ROOT/tests/db/migrate_v3_check.sql" | $RUN "${PSQL3[@]}"
+cat "$ROOT/supabase/schema.sql" | $RUN "${PSQL3[@]}"   # 移行後に再実行しても壊れない・「粒」を勝手に変えない
+$RUN "${PSQL3[@]}" -tA -c "select count(*) from products where unit = '粒'" | grep -qx 1
+$RUN "${PSQL3[@]}" -tA -c "select count(*) from product_sizes" | grep -qx 3
 echo "DB tests passed"

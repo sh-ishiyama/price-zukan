@@ -7,7 +7,9 @@ import {
   formatDiscount,
   formatUnitPrice,
   formatYen,
+  MAX_SIZE_NAME,
   recordDiscounts,
+  sizeNameError,
   unitPrice,
   validateRecord,
 } from '../calc.js';
@@ -43,9 +45,14 @@ export async function render(el, params, ctx) {
   setTitle(mode === 'edit' ? `${slotLabel}の記録を修正` : '新しい価格を記録');
   loading(el);
 
-  let product, stores, linkedIds, recs;
+  let product, stores, linkedIds, sizes, recs;
   try {
-    [product, stores, linkedIds] = await Promise.all([api.getProduct(productId), api.listStores(), api.getProductStoreIds(productId)]);
+    [product, stores, linkedIds, sizes] = await Promise.all([
+      api.getProduct(productId),
+      api.listStores(),
+      api.getProductStoreIds(productId),
+      api.listSizes(productId),
+    ]);
   } catch (e) {
     return errorView(el, e, () => render(el, params, ctx));
   }
@@ -63,8 +70,9 @@ export async function render(el, params, ctx) {
   const linkedStores = stores.filter((s) => linked.has(s.id));
   const otherStores = stores.filter((s) => !linked.has(s.id));
   let store = stores.find((s) => s.id === params.store) || linkedStores[0] || stores[0];
+  let size = sizes.find((z) => z.id === params.size) || sizes[0];
   try {
-    recs = await api.getRecords(productId, store.id);
+    recs = await api.getRecords(productId, store.id, size.id);
   } catch (e) {
     return errorView(el, e, () => render(el, params, ctx));
   }
@@ -121,6 +129,16 @@ export async function render(el, params, ctx) {
             .join('')}
         </select>
       </label>
+      <label>サイズ
+        <select name="size" ${mode === 'edit' ? 'disabled' : ''}>
+          ${sizes.map((z) => `<option value="${esc(z.id)}" ${z.id === size.id ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}
+          ${mode === 'new' ? '<option value="__new">＋ 新しいサイズを追加</option>' : ''}
+        </select>
+      </label>
+      <label class="new-size" hidden>新しいサイズの名前 <span class="req">必須</span>
+        <input name="newSize" type="text" maxlength="${MAX_SIZE_NAME}" placeholder="例: 大容量">
+        <small class="field-error" data-error-for="newSize" hidden></small>
+      </label>
       <label>通常価格（税込） <span class="req">必須</span>
         <div class="row"><input name="regularPrice" type="text" inputmode="numeric" value="${esc(src?.regular_price ?? '')}" placeholder="例: 698"><span class="suffix">円</span></div>
         <small class="field-error" data-error-for="regularPrice" hidden></small>
@@ -165,32 +183,50 @@ export async function render(el, params, ctx) {
   let previewUrl = null;
 
   if (mode === 'new') {
-    // 店舗の切替は画面を作り直さずに行う（先に選んだ写真や入力を消さないため）
-    const select = form.store;
-    select.addEventListener('change', async () => {
-      const next = stores.find((s) => s.id === select.value);
-      const saveBtn = form.querySelector('[type=submit]');
-      select.disabled = true;
-      saveBtn.disabled = true;
-      try {
-        const r = await api.getRecords(productId, next.id);
-        store = next;
-        latest = r.latest; // 競合検知の基準を切替先の店舗に合わせる
-        form.querySelector('[data-replace-note]').hidden = !latest;
-        if (latest) {
-          if (!form.volume.value.trim()) form.volume.value = Number(latest.volume);
-          if (!form.quantity.value.trim() || form.quantity.value.trim() === '1') form.quantity.value = latest.quantity;
-          updatePreview();
-        }
-        history.replaceState(null, '', `#/products/${productId}/record?store=${encodeURIComponent(store.id)}&mode=new`);
-      } catch (e) {
-        select.value = store.id;
-        toast('店舗の記録を読み込めませんでした: ' + e.message, 'error');
-      } finally {
-        select.disabled = false;
-        saveBtn.disabled = false;
+    // 店舗・サイズの切替は画面を作り直さずに行う（先に選んだ写真や入力を消さないため）
+    const storeSelect = form.store;
+    const sizeSelect = form.size;
+    const newSizeLabel = form.querySelector('.new-size');
+    // 自動で入れた容量・入数。利用者が書き換えていなければ、切替先の最新記録の値に入れ替える
+    let autoVolume = form.volume.value;
+    let autoQuantity = form.quantity.value;
+    const applyDefaults = () => {
+      if (form.volume.value.trim() === '' || form.volume.value === autoVolume) {
+        form.volume.value = autoVolume = latest ? String(Number(latest.volume)) : '';
       }
-    });
+      if (['', '1', autoQuantity].includes(form.quantity.value.trim())) {
+        form.quantity.value = autoQuantity = String(latest ? latest.quantity : 1);
+      }
+      form.querySelector('[data-replace-note]').hidden = !latest;
+      updatePreview();
+    };
+    const reload = async () => {
+      const nextStore = stores.find((s) => s.id === storeSelect.value);
+      const isNewSize = sizeSelect.value === '__new';
+      const nextSize = isNewSize ? null : sizes.find((z) => z.id === sizeSelect.value);
+      newSizeLabel.hidden = !isNewSize;
+      const saveBtn = form.querySelector('[type=submit]');
+      storeSelect.disabled = sizeSelect.disabled = saveBtn.disabled = true;
+      try {
+        const r = isNewSize ? { latest: null } : await api.getRecords(productId, nextStore.id, nextSize.id);
+        store = nextStore;
+        size = nextSize;
+        latest = r.latest; // 競合検知の基準を切替先に合わせる
+        applyDefaults();
+        if (isNewSize) form.newSize.focus();
+        const sizeParam = size ? `&size=${encodeURIComponent(size.id)}` : '';
+        history.replaceState(null, '', `#/products/${productId}/record?store=${encodeURIComponent(store.id)}${sizeParam}&mode=new`);
+      } catch (e) {
+        storeSelect.value = store.id;
+        sizeSelect.value = size ? size.id : '__new';
+        newSizeLabel.hidden = !!size;
+        toast('記録を読み込めませんでした: ' + e.message, 'error');
+      } finally {
+        storeSelect.disabled = sizeSelect.disabled = saveBtn.disabled = false;
+      }
+    };
+    storeSelect.addEventListener('change', reload);
+    sizeSelect.addEventListener('change', reload);
   }
 
   const updatePreview = () => {
@@ -331,6 +367,14 @@ export async function render(el, params, ctx) {
     const raw = Object.fromEntries(['regularPrice', 'volume', 'quantity', 'yearMonth', 'eventName'].map((k) => [k, form[k].value]));
     raw.discounts = discounts;
     const v = validateRecord(raw);
+    const creatingSize = mode === 'new' && !size;
+    if (creatingSize) {
+      const err = sizeNameError(form.newSize.value, sizes.map((z) => z.name));
+      if (err) {
+        v.ok = false;
+        v.errors = { ...v.errors, newSize: err };
+      }
+    }
     showFieldErrors(form, v.errors);
     if (!v.ok) {
       form.querySelector('[aria-invalid]')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -342,9 +386,14 @@ export async function render(el, params, ctx) {
     try {
       let result;
       if (mode === 'new') {
+        if (creatingSize) {
+          size = await api.createSize(productId, form.newSize.value.trim());
+          sizes.push(size);
+        }
         result = await api.recordNewPrice({
           productId,
           storeId: store.id,
+          sizeId: size.id,
           expectedLatestUpdatedAt: latest ? latest.updated_at : null,
           fields: v.value,
           imageBlob,
@@ -362,7 +411,7 @@ export async function render(el, params, ctx) {
       btn.textContent = '保存';
       if (err instanceof api.ConflictError) {
         alert(err.message + '\n\n（入力中の内容は破棄されます）');
-        return render(el, { ...params, mode, slot, store: store.id }, ctx);
+        return render(el, { ...params, mode, slot, store: store.id, size: size?.id }, ctx);
       }
       toast('保存に失敗しました: ' + err.message, 'error');
     }

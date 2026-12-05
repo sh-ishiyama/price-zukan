@@ -194,6 +194,7 @@ fieldset.coupon select { flex: 0 0 112px; }
 .pc-price { font-weight: 700; font-size: 16px; white-space: nowrap; }
 .pc-per { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .pc-tag { font-size: 10px; font-weight: 600; color: var(--warn); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; margin-right: 4px; vertical-align: 1px; }
+.pc-size { margin-left: 6px; color: var(--muted); font-size: 12px; }
 .pc-more, .pc-empty { color: var(--muted); font-size: 13px; padding-top: 5px; border-top: 1px dashed var(--border); }
 
 /* Lists */
@@ -289,9 +290,9 @@ fieldset.discounts > p { margin: 0 0 8px; font-weight: 400; }
 .btn.icon.danger { color: var(--danger); border-color: var(--border); }
 .discount-row:has(input[data-f="applied"]:not(:checked)) { opacity: .6; }
 .unapplied { font-size: 12px; color: var(--muted); padding-top: 2px; }
-.links-field { border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px 10px; margin: 0 0 14px; }
-.links-field legend { font-size: 14px; font-weight: 600; padding: 0 4px; }
-.links-field > p { margin: 0 0 6px; font-weight: 400; }
+.links-field, .sizes-field { border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px 10px; margin: 0 0 14px; }
+.links-field legend, .sizes-field legend { font-size: 14px; font-weight: 600; padding: 0 4px; }
+.links-field > p, .sizes-field > p { margin: 0 0 6px; font-weight: 400; }
 
 /* 取扱チェックリスト */
 .checklist { display: grid; grid-template-columns: 1fr; gap: 6px; }
@@ -320,3 +321,14 @@ fieldset.discounts > p { margin: 0 0 8px; font-weight: 400; }
 .sp-price small { color: var(--muted); font-weight: 400; font-size: 12px; }
 .store-head h3 a { color: inherit; }
 .store-row .item-title { color: var(--text); text-decoration: none; font-weight: 600; }
+
+/* サイズ（同じ商品の容量違い） */
+.size-block { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 10px; }
+.size-block:first-of-type { border-top: 0; margin-top: 0; padding-top: 0; }
+.size-name { margin: 0 0 8px; font-size: 15px; }
+.size-name::before { content: "▸ "; color: var(--muted); }
+.size-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; }
+.size-row { display: flex; gap: 6px; align-items: center; }
+.size-row input { flex: 1; min-width: 0; }
+.size-row.removed input { text-decoration: line-through; opacity: .5; }
+.sp-size { color: var(--muted); font-size: 12px; margin-right: 4px; }

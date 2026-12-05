@@ -44,13 +44,14 @@ export async function render(el, params, ctx) {
   setTitle('商品詳細');
   setBack('#/');
   loading(el);
-  let product, allStores, linkedIds, records, urls;
+  let product, allStores, linkedIds, records, sizes, urls;
   try {
-    [product, allStores, linkedIds, records] = await Promise.all([
+    [product, allStores, linkedIds, records, sizes] = await Promise.all([
       api.getProduct(params.id),
       api.listStores(),
       api.getProductStoreIds(params.id),
       api.listRecords(params.id),
+      api.listSizes(params.id),
     ]);
     if (product) urls = await api.signedUrls(records.map((r) => r.image_path));
   } catch (e) {
@@ -66,32 +67,49 @@ export async function render(el, params, ctx) {
   const linked = new Set(linkedIds);
   const stores = allStores.filter((s) => linked.has(s.id));
 
+  // 店舗 → サイズ → { latest, previous }
   const byStore = new Map();
   records.forEach((r) => {
-    if (!byStore.has(r.store_id)) byStore.set(r.store_id, {});
-    byStore.get(r.store_id)[r.slot] = r;
+    if (!byStore.has(r.store_id)) byStore.set(r.store_id, new Map());
+    const bySize = byStore.get(r.store_id);
+    if (!bySize.has(r.size_id)) bySize.set(r.size_id, {});
+    bySize.get(r.size_id)[r.slot] = r;
   });
+  const multiSize = sizes.length > 1;
+
+  const compare = (recs, base, size) => `
+        <div class="rec-compare">
+          ${recordBlock(recs.latest, '最新', product.unit, urls, `${base}&size=${esc(size.id)}&mode=edit&slot=latest`)}
+          ${recordBlock(recs.previous, '前回', product.unit, urls, `${base}&size=${esc(size.id)}&mode=edit&slot=previous`)}
+        </div>
+        <div class="btn-row">
+          <a class="btn primary block" href="${base}&size=${esc(size.id)}&mode=new">${multiSize ? `${esc(size.name)}の` : ''}新しい価格を記録</a>
+        </div>`;
 
   const storeCards = stores
     .map((s) => {
-      const recs = byStore.get(s.id) || {};
+      const bySize = byStore.get(s.id) || new Map();
       const base = `#/products/${esc(product.id)}/record?store=${esc(s.id)}`;
       const head = `<header class="store-head"><h3><a href="#/stores/${esc(s.id)}">${esc(s.name)}</a></h3><span class="badge ${esc(s.kind)}">${kindLabel(s.kind)}</span></header>`;
-      if (!recs.latest) {
+      const recorded = sizes.filter((z) => bySize.get(z.id)?.latest);
+      const missing = sizes.filter((z) => !bySize.get(z.id)?.latest);
+      if (!recorded.length) {
         return `<section class="card store-card" data-store="${esc(s.id)}">${head}
           <p class="unregistered">未登録</p>
           <div class="btn-row"><a class="btn primary" href="${base}&mode=new">新しい価格を記録</a></div>
         </section>`;
       }
-      return `<section class="card store-card" data-store="${esc(s.id)}">${head}
-        <div class="rec-compare">
-          ${recordBlock(recs.latest, '最新', product.unit, urls, `${base}&mode=edit&slot=latest`)}
-          ${recordBlock(recs.previous, '前回', product.unit, urls, `${base}&mode=edit&slot=previous`)}
-        </div>
-        <div class="btn-row">
-          <a class="btn primary block" href="${base}&mode=new">新しい価格を記録</a>
-        </div>
-      </section>`;
+      if (!multiSize) {
+        return `<section class="card store-card" data-store="${esc(s.id)}">${head}${compare(bySize.get(sizes[0].id), base, sizes[0])}</section>`;
+      }
+      // サイズごとに最新・前回を並べる（記録のあるサイズだけ）
+      const blocks = recorded
+        .map((z) => `<div class="size-block" data-size="${esc(z.id)}"><h4 class="size-name">${esc(z.name)}</h4>${compare(bySize.get(z.id), base, z)}</div>`)
+        .join('');
+      const other = missing.length
+        ? `<div class="btn-row"><a class="btn small" href="${base}&size=${esc(missing[0].id)}&mode=new">＋ ほかのサイズの価格を記録</a></div>`
+        : '';
+      return `<section class="card store-card" data-store="${esc(s.id)}">${head}${blocks}${other}</section>`;
     })
     .join('');
 
@@ -99,8 +117,9 @@ export async function render(el, params, ctx) {
     <section class="card product-head">
       <h2>${esc(product.name)}</h2>
       <p class="muted">比較単位: <strong>${esc(product.unit)}</strong>（単価は 1${esc(product.unit)} あたりの税込価格。割引がある場合は割引後の単価を表示）</p>
+      ${multiSize ? `<p class="muted sizes-line">サイズ: ${sizes.map((z) => esc(z.name)).join('・')}</p>` : ''}
       <div class="btn-row">
-        <a class="btn small" href="#/products/${esc(product.id)}/edit">商品を編集</a>
+        <a class="btn small" href="#/products/${esc(product.id)}/edit">商品・サイズを編集</a>
         <a class="btn small" href="#/products/${esc(product.id)}/edit?focus=stores">取扱店舗を編集</a>
       </div>
     </section>

@@ -9,7 +9,7 @@ export class ConflictError extends Error {
 let tick = 0;
 const now = () => new Date(Date.UTC(2026, 11, 1) + ++tick).toISOString();
 const uid = () => crypto.randomUUID();
-const db = { stores: [], products: [], records: [], links: [], storage: new Map(), removed: [] };
+const db = { stores: [], products: [], sizes: [], records: [], links: [], storage: new Map(), removed: [] };
 let session = null;
 const listeners = [];
 window.__mock = {
@@ -17,12 +17,14 @@ window.__mock = {
   failNextImageRemoval: false,
   /** 別端末での更新をシミュレート */
   touchLatest(productId, storeId) {
-    const r = db.records.find((x) => x.product_id === productId && x.store_id === storeId && x.slot === 'latest');
+    const r = db.records.find((x) => x.product_id === productId && x.store_id === storeId && x.size_id === firstSize(productId) && x.slot === 'latest');
     r.regular_price += 1;
     r.updated_at = now();
   },
 };
 const clone = (o) => JSON.parse(JSON.stringify(o));
+const sizesOf = (productId) => db.sizes.filter((z) => z.product_id === productId).sort((a, b) => a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at));
+const firstSize = (productId) => sizesOf(productId)[0]?.id;
 
 export const configError = () => null;
 export async function getSession() { return session; }
@@ -68,10 +70,39 @@ export async function listProducts() {
     ...p,
     price_records: clone(db.records.filter((r) => r.product_id === p.id)),
     storeIds: db.links.filter((l) => l.product_id === p.id).map((l) => l.store_id),
+    sizes: clone(sizesOf(p.id)),
   }));
 }
 export async function getProduct(id) { const p = db.products.find((x) => x.id === id); return p ? clone(p) : null; }
-export async function createProduct({ name, unit }) { const p = { id: uid(), name, unit, updated_at: now() }; db.products.push(p); return clone(p); }
+export async function createProduct({ name, unit }) {
+  const p = { id: uid(), name, unit, updated_at: now() };
+  db.products.push(p);
+  db.sizes.push({ id: uid(), product_id: p.id, name: '通常', sort_order: 1, created_at: now(), updated_at: now() }); // DB のトリガーと同じ
+  return clone(p);
+}
+export async function listSizes(productId) { return clone(sizesOf(productId)); }
+export async function createSize(productId, name) {
+  if (sizesOf(productId).some((z) => z.name === name)) throw new Error('duplicate key value violates unique constraint "product_sizes_name_unique"');
+  const z = { id: uid(), product_id: productId, name, sort_order: sizesOf(productId).reduce((m, x) => Math.max(m, x.sort_order), 0) + 1, created_at: now(), updated_at: now() };
+  db.sizes.push(z);
+  return clone(z);
+}
+export async function renameSize(size, name) {
+  const z = db.sizes.find((x) => x.id === size.id && x.updated_at === size.updated_at);
+  if (!z) throw new ConflictError();
+  Object.assign(z, { name, updated_at: now() });
+  return clone(z);
+}
+export async function sizeRecordCount(sizeIds) { return db.records.filter((r) => sizeIds.includes(r.size_id)).length; }
+export async function deleteSize(sizeId) {
+  const z = db.sizes.find((x) => x.id === sizeId);
+  if (!z) return { imageCleanupFailed: false };
+  if (sizesOf(z.product_id).length <= 1) throw new Error('サイズは1つ以上必要です');
+  const paths = db.records.filter((r) => r.size_id === sizeId && r.image_path).map((r) => r.image_path);
+  db.records = db.records.filter((r) => r.size_id !== sizeId);
+  db.sizes = db.sizes.filter((x) => x.id !== sizeId);
+  return { imageCleanupFailed: !removeImages(paths) };
+}
 export async function updateProduct(id, expected, fields) {
   const p = db.products.find((x) => x.id === id && x.updated_at === expected);
   if (!p) throw new ConflictError();
@@ -83,6 +114,7 @@ export async function deleteProduct(id) {
   const paths = db.records.filter((r) => r.product_id === id).map((r) => r.image_path).filter(Boolean);
   db.records = db.records.filter((r) => r.product_id !== id);
   db.links = db.links.filter((l) => l.product_id !== id);
+  db.sizes = db.sizes.filter((z) => z.product_id !== id);
   db.products = db.products.filter((p) => p.id !== id);
   return { imageCleanupFailed: !removeImages(paths) };
 }
@@ -103,22 +135,25 @@ export async function updateLinks({ add = [], remove = [] }) {
   return { imageCleanupFailed: !removeImages(paths) };
 }
 export async function listRecords(productId) { return clone(db.records.filter((r) => r.product_id === productId)); }
-export async function getRecords(productId, storeId) {
-  const rows = db.records.filter((r) => r.product_id === productId && r.store_id === storeId);
+export async function getRecords(productId, storeId, sizeId) {
+  const rows = db.records.filter((r) => r.product_id === productId && r.store_id === storeId && r.size_id === sizeId);
   return { latest: clone(rows.find((r) => r.slot === 'latest') || null), previous: clone(rows.find((r) => r.slot === 'previous') || null) };
 }
-export async function recordNewPrice({ productId, storeId, expectedLatestUpdatedAt, fields, imageBlob }) {
+export async function recordNewPrice({ productId, storeId, sizeId, expectedLatestUpdatedAt, fields, imageBlob }) {
   const imagePath = imageBlob ? upload(productId, storeId, imageBlob) : null;
-  const latest = db.records.find((r) => r.product_id === productId && r.store_id === storeId && r.slot === 'latest');
+  sizeId = sizeId || firstSize(productId);
+  if (!db.sizes.some((z) => z.id === sizeId && z.product_id === productId)) throw new Error('size of another product');
+  const same = (r) => r.product_id === productId && r.store_id === storeId && r.size_id === sizeId;
+  const latest = db.records.find((r) => same(r) && r.slot === 'latest');
   if ((latest && latest.updated_at !== expectedLatestUpdatedAt) || (!latest && expectedLatestUpdatedAt)) {
     if (imagePath) removeImages([imagePath]);
     throw new ConflictError();
   }
   if (!hasLink(productId, storeId)) db.links.push({ product_id: productId, store_id: storeId });
-  const prev = db.records.find((r) => r.product_id === productId && r.store_id === storeId && r.slot === 'previous');
+  const prev = db.records.find((r) => same(r) && r.slot === 'previous');
   if (prev) db.records = db.records.filter((r) => r !== prev);
   if (latest) { latest.slot = 'previous'; latest.updated_at = now(); }
-  const rec = { id: uid(), product_id: productId, store_id: storeId, slot: 'latest', ...fields, image_path: imagePath, updated_at: now() };
+  const rec = { id: uid(), product_id: productId, store_id: storeId, size_id: sizeId, slot: 'latest', ...fields, image_path: imagePath, updated_at: now() };
   db.records.push(rec);
   const imageCleanupFailed = prev?.image_path ? !removeImages([prev.image_path]) : false;
   return { record: clone(rec), imageCleanupFailed };

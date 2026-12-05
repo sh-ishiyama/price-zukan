@@ -4,7 +4,7 @@ set role authenticated;
 
 do $$
 declare
-  p uuid; p2 uuid; s1 uuid; s2 uuid; s3 uuid; r jsonb; r2 jsonb; r3 jsonb; t timestamptz; cnt int; rec record; paths text[];
+  p uuid; p2 uuid; z1 uuid; z2 uuid; s1 uuid; s2 uuid; s3 uuid; r jsonb; r2 jsonb; r3 jsonb; t timestamptz; cnt int; rec record; paths text[];
   d_yen_pct jsonb := '[{"type":"yen","value":50,"applied":true},{"type":"percent","value":10,"applied":true},{"type":"yen","value":100,"applied":false}]';
 begin
   insert into stores(name, kind, sort_order) values ('ドラッグA', 'store', 1) returning id into s1;
@@ -88,8 +88,8 @@ begin
 
   -- 取扱の無い組み合わせに直接記録は作れない（FK）。RPC なら取扱も同時に登録される
   begin
-    insert into price_records(product_id, store_id, slot, regular_price, volume, quantity, year_month)
-      values (p, s3, 'latest', 100, 1, 1, '2026-12');
+    insert into price_records(product_id, store_id, size_id, slot, regular_price, volume, quantity, year_month)
+      values (p, s3, first_size_id(p), 'latest', 100, 1, 1, '2026-12');
     assert false, 'record without link must fail';
   exception when foreign_key_violation then null;
   end;
@@ -103,6 +103,39 @@ begin
   select count(*) into cnt from price_records where product_id = p and store_id = s1; assert cnt = 2, 'other store kept';
   paths := unlink_product_store(p2, s3);
   assert paths = '{}', 'unlink without records';
+
+  -- v4: 商品を作ると「通常」サイズが1つでき、サイズ指定なしの記録はそこに入る
+  select count(*) into cnt from product_sizes where product_id = p; assert cnt = 1, 'default size created';
+  select id into z1 from product_sizes where product_id = p and name = '通常';
+  select count(*) into cnt from price_records where product_id = p and size_id <> z1; assert cnt = 0, 'records in default size';
+  insert into product_sizes(product_id, name, sort_order) values (p, '大容量', 2) returning id into z2;
+  begin
+    insert into product_sizes(product_id, name) values (p, '大容量');
+    assert false, 'duplicate size name must fail';
+  exception when unique_violation then null;
+  end;
+  -- サイズごとに履歴が別（大容量の1件目は通常の最新と競合しない）
+  r := record_new_price(p, s1, null, 3000, 2400, 1, '[]', '2026-12', null, 'img/big1.jpg', z2);
+  assert (r->'record'->>'size_id')::uuid = z2, 'recorded in size';
+  r2 := record_new_price(p, s1, (r->'record'->>'updated_at')::timestamptz, 2900, 2400, 1, '[]', '2026-12', null, 'img/big2.jpg', z2);
+  select count(*) into cnt from price_records where product_id = p and store_id = s1; assert cnt = 4, '2 sizes x 2 slots';
+  select regular_price into cnt from price_records where size_id = z1 and store_id = s1 and slot = 'latest';
+  assert cnt = 2100, 'default size untouched';
+  -- 他の商品のサイズは使えない
+  begin
+    perform record_new_price(p2, s1, null, 100, 1, 1, '[]', '2026-12', null, null, z2);
+    assert false, 'size of another product must fail';
+  exception when foreign_key_violation then null;
+  end;
+  -- サイズ削除: その記録と画像パス。最後の1つは消せない
+  paths := delete_product_size(z2);
+  assert paths @> array['img/big1.jpg', 'img/big2.jpg'] and cardinality(paths) = 2, 'delete size returns images: ' || paths::text;
+  select count(*) into cnt from price_records where product_id = p and store_id = s1; assert cnt = 2, 'size records deleted';
+  begin
+    perform delete_product_size(z1);
+    assert false, 'last size must not be deleted';
+  exception when sqlstate 'PT400' then null;
+  end;
 
   -- 表示順の一括変更
   perform set_store_order(array[s2, s1, s3]);
@@ -137,6 +170,16 @@ begin
   exception when insufficient_privilege then null;
   end;
   begin
+    perform count(*) from product_sizes;
+    assert false, 'anon must not read product_sizes';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform delete_product_size(gen_random_uuid());
+    assert false, 'anon must not execute delete_product_size';
+  exception when insufficient_privilege then null;
+  end;
+  begin
     perform unlink_product_store(gen_random_uuid(), gen_random_uuid());
     assert false, 'anon must not execute unlink';
   exception when insufficient_privilege then null;
@@ -145,4 +188,4 @@ begin
   raise notice 'anon scenario: OK';
 end $$;
 reset role;
-select relname, relrowsecurity from pg_class where relname in ('stores','products','product_stores','price_records') order by 1;
+select relname, relrowsecurity from pg_class where relname in ('stores','products','product_sizes','product_stores','price_records') order by 1;

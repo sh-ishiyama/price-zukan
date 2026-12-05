@@ -14,5 +14,11 @@ begin
   select count(*) into cnt from information_schema.columns where table_name = 'price_records' and column_name like 'coupon%';
   assert cnt = 0, 'old coupon columns dropped';
   select count(*) into cnt from pg_proc where proname = 'record_new_price'; assert cnt = 1, 'old rpc replaced';
+  -- v4: 既存の商品に「通常」サイズができ、既存の記録はそのサイズになる
+  select count(*) into cnt from product_sizes where name = '通常'; assert cnt = 2, 'default size for existing products';
+  select count(*) into cnt from products where unit = '粒'; assert cnt = 0, '粒 -> 錠';
+  select count(*) into cnt from products where unit = '錠'; assert cnt = 2, '粒 -> 錠';
+  select count(*) into cnt from price_records pr join product_sizes z on z.id = pr.size_id where z.name = '通常';
+  assert cnt = 2, 'existing records moved to default size';
   raise notice 'v2 migration: OK';
 end $$;

@@ -11,6 +11,9 @@ import {
   normalizeForSearch,
   currentYearMonth,
   pickThumbnail,
+  sortSizes,
+  sizeNameError,
+  cheapestLatest,
 } from '../js/calc.js';
 
 test('％引きは割引額の円未満を切り捨てる', () => {
@@ -132,4 +135,38 @@ test('サムネイルは最新記録のうち単価がいちばん安いもの�
   // 最新に画像がなければ前回の画像
   assert.equal(pickThumbnail([rec('A', 'latest', 100, 1, null, '2026-02-01'), rec('A', 'previous', 100, 1, 'p.jpg', '2026-01-01')]), 'p.jpg');
   assert.equal(pickThumbnail([]), null);
+});
+
+test('サイズの並び順と名前の検証', () => {
+  const sizes = [
+    { id: 'b', sort_order: 2, created_at: '2026-01-01' },
+    { id: 'c', sort_order: 1, created_at: '2026-02-01' },
+    { id: 'a', sort_order: 1, created_at: '2026-01-01' },
+  ];
+  assert.deepEqual(sortSizes(sizes).map((z) => z.id), ['a', 'c', 'b']);
+  assert.equal(sizes[0].id, 'b', '元の配列は変えない');
+  assert.equal(sizeNameError(' 大容量 ', ['通常']), null);
+  assert.match(sizeNameError('  ', []), /入力/);
+  assert.match(sizeNameError('x'.repeat(31), []), /30文字/);
+  assert.match(sizeNameError('通常 ', ['通常']), /登録済み/);
+});
+
+test('一覧に出すのは最新記録のうち単価がいちばん安い店舗・サイズ', () => {
+  const stores = [{ id: 'A', name: 'A店' }, { id: 'B', name: 'B店' }];
+  const sizes = [{ id: 'n', name: '通常' }, { id: 'L', name: '大容量' }];
+  const rec = (store_id, size_id, slot, regular_price, volume, discounts = []) =>
+    ({ store_id, size_id, slot, regular_price, volume, quantity: 1, discounts });
+  const records = [
+    rec('A', 'n', 'latest', 1097, 8), // 137.13円
+    rec('B', 'n', 'latest', 1000, 8, [{ type: 'yen', value: 83, applied: true }]), // 割引後 917円 114.63円
+    rec('B', 'n', 'previous', 100, 8), // 前回は対象外
+    rec('A', 'L', 'latest', 2000, 16, [{ type: 'percent', value: 50, applied: false }]), // 125円（未適用は計算に入れない）
+  ];
+  const c = cheapestLatest(records, stores, sizes);
+  assert.equal(c.store.name, 'B店');
+  assert.equal(c.size.name, '通常');
+  assert.equal(effectivePrice(c.record).price, 917);
+  // 同じ単価なら店舗の表示順が先
+  assert.equal(cheapestLatest([rec('B', 'n', 'latest', 100, 1), rec('A', 'L', 'latest', 200, 2)], stores, sizes).store.id, 'A');
+  assert.equal(cheapestLatest([rec('A', 'n', 'previous', 100, 1)], stores, sizes), null);
 });

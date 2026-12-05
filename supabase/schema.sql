@@ -1,10 +1,11 @@
 -- =====================================================================
--- 日用品価格図鑑 : Supabase スキーマ（v3）
+-- 日用品価格図鑑 : Supabase スキーマ（v4）
 -- Supabase ダッシュボード > SQL Editor に貼り付けて実行する。
--- 新規環境でも、既存環境（v1 / v2）の再実行でも使える（登録済みのデータは移行して残す）。
+-- 新規環境でも、既存環境（v1 〜 v3）の再実行でも使える（登録済みのデータは移行して残す）。
 --
 -- v2: クーポン①②の併用
 -- v3: 割引を最大5件のリスト（適用ON/OFF・並び順＝適用順）に変更、商品×店舗の取扱（product_stores）を追加
+-- v4: 商品ごとのサイズ（product_sizes。例: 通常・大容量）を追加。価格履歴は 商品×店舗×サイズ ごとに最新と前回
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
@@ -115,6 +116,50 @@ create table if not exists public.products (
 );
 
 -- ---------------------------------------------------------------------
+-- サイズ（v4）: 同じ商品の容量違い（例: 通常・大容量）。商品には必ず1つ以上ある。
+-- 商品を作ると「通常」が自動で1つ作られる。sort_order が表示順。
+-- ---------------------------------------------------------------------
+create table if not exists public.product_sizes (
+  id          uuid primary key default gen_random_uuid(),
+  product_id  uuid not null references public.products(id) on delete cascade,
+  name        text not null check (char_length(btrim(name)) between 1 and 30),
+  sort_order  integer not null default 0,
+  created_at  timestamptz not null default clock_timestamp(),
+  updated_at  timestamptz not null default clock_timestamp(),
+  constraint product_sizes_name_unique unique (product_id, name),
+  constraint product_sizes_id_product unique (id, product_id)
+);
+
+create or replace function public.create_default_size()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  insert into public.product_sizes (product_id, name, sort_order) values (new.id, '通常', 1);
+  return new;
+end;
+$$;
+drop trigger if exists products_default_size on public.products;
+create trigger products_default_size after insert on public.products
+  for each row execute function public.create_default_size();
+
+-- 既存の商品（v3 以前）にも「通常」を作る
+insert into public.product_sizes (product_id, name, sort_order)
+select p.id, '通常', 1 from public.products p
+ where not exists (select 1 from public.product_sizes z where z.product_id = p.id);
+
+-- 商品の先頭のサイズ（サイズ指定の無い記録・旧版アプリからの記録に使う）
+create or replace function public.first_size_id(p_product_id uuid)
+returns uuid
+language sql
+stable
+set search_path = public
+as $$
+  select id from public.product_sizes where product_id = p_product_id order by sort_order, created_at, id limit 1
+$$;
+
+-- ---------------------------------------------------------------------
 -- 取扱（v3）: どの商品をどの店舗で扱っているか。商品詳細・店舗詳細には取扱のある組み合わせだけ表示する。
 -- ---------------------------------------------------------------------
 create table if not exists public.product_stores (
@@ -126,13 +171,14 @@ create table if not exists public.product_stores (
 create index if not exists product_stores_store_idx on public.product_stores(store_id);
 
 -- ---------------------------------------------------------------------
--- 価格記録。商品×店舗ごとに slot='latest'（最新）と 'previous'（前回）の最大2件。
+-- 価格記録。商品×店舗×サイズごとに slot='latest'（最新）と 'previous'（前回）の最大2件。
 -- 金額はすべて税込・円。単価・割引後価格は生成列で DB 側でも計算する。
 -- ---------------------------------------------------------------------
 create table if not exists public.price_records (
   id             uuid primary key default gen_random_uuid(),
   product_id     uuid not null references public.products(id) on delete cascade,
   store_id       uuid not null references public.stores(id) on delete cascade,
+  size_id        uuid not null,
   slot           text not null check (slot in ('latest', 'previous')),
   regular_price  integer not null check (regular_price > 0),
   volume         numeric(12, 3) not null check (volume > 0),
@@ -146,7 +192,7 @@ create table if not exists public.price_records (
   final_unit_price  numeric generated always as (public.discounted_price(regular_price, discounts) / (volume * quantity)) stored,
   created_at     timestamptz not null default clock_timestamp(),
   updated_at     timestamptz not null default clock_timestamp(),
-  constraint price_records_one_per_slot unique (product_id, store_id, slot)
+  constraint price_records_one_per_size_slot unique (product_id, store_id, size_id, slot)
 );
 
 create index if not exists price_records_store_idx on public.price_records(store_id);
@@ -224,11 +270,45 @@ begin
 end;
 $$;
 
+-- v4 への移行時に1回だけ: 単位の選択肢「粒」を「錠」に変えたので、登録済みの商品も「錠」にする
+do $$
+begin
+  if not exists (select 1 from information_schema.columns
+                  where table_schema = 'public' and table_name = 'price_records' and column_name = 'size_id') then
+    update public.products set unit = '錠' where unit = '粒';
+  end if;
+end;
+$$;
+
+-- v4: サイズ列の追加と移行（既存の記録はその商品の「通常」サイズにする）
+alter table public.price_records add column if not exists size_id uuid;
+update public.price_records set size_id = public.first_size_id(product_id) where size_id is null;
+alter table public.price_records alter column size_id set not null;
+alter table public.price_records drop constraint if exists price_records_one_per_slot;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'price_records_one_per_size_slot') then
+    alter table public.price_records
+      add constraint price_records_one_per_size_slot unique (product_id, store_id, size_id, slot);
+  end if;
+  -- サイズは同じ商品のものに限る。サイズを消すとその記録も削除される。
+  if not exists (select 1 from pg_constraint where conname = 'price_records_size_fk') then
+    alter table public.price_records
+      add constraint price_records_size_fk foreign key (size_id, product_id)
+      references public.product_sizes (id, product_id) on delete cascade;
+  end if;
+end;
+$$;
+create index if not exists price_records_size_idx on public.price_records(size_id);
+
 drop trigger if exists stores_touch on public.stores;
 create trigger stores_touch before update on public.stores
   for each row execute function public.touch_updated_at();
 drop trigger if exists products_touch on public.products;
 create trigger products_touch before update on public.products
+  for each row execute function public.touch_updated_at();
+drop trigger if exists product_sizes_touch on public.product_sizes;
+create trigger product_sizes_touch before update on public.product_sizes
   for each row execute function public.touch_updated_at();
 drop trigger if exists price_records_touch on public.price_records;
 create trigger price_records_touch before update on public.price_records
@@ -236,13 +316,15 @@ create trigger price_records_touch before update on public.price_records
 
 -- ---------------------------------------------------------------------
 -- 「新しい価格を記録」: 前回を削除 → 最新を前回へ → 新しい最新を追加 を1トランザクションで行う。
--- 取扱が無ければ同時に登録する。
+-- 取扱が無ければ同時に登録する。履歴は 商品×店舗×サイズ ごと。
+-- p_size_id を省略（null）すると商品の先頭のサイズに記録する（旧版アプリとの互換）。
 -- p_expected_latest_updated_at は編集開始時点の最新記録の updated_at（最新が無かった場合は null）。
 -- 他端末で先に更新されていたら SQLSTATE PT409（HTTP 409）で失敗させる。
 -- 戻り値の removed_image_path は削除された前回記録の画像。クライアントが保存成功後に Storage から消す。
 -- ---------------------------------------------------------------------
 drop function if exists public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, text, numeric, text, numeric, text, text, text);
 drop function if exists public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, text, numeric, text, numeric, text, text, text, boolean);
+drop function if exists public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, jsonb, text, text, text);
 
 create or replace function public.record_new_price(
   p_product_id uuid,
@@ -254,7 +336,8 @@ create or replace function public.record_new_price(
   p_discounts jsonb,
   p_year_month text,
   p_event_name text,
-  p_image_path text
+  p_image_path text,
+  p_size_id uuid default null
 )
 returns jsonb
 language plpgsql
@@ -265,6 +348,7 @@ declare
   v_latest  public.price_records;
   v_new     public.price_records;
   v_removed text;
+  v_size    uuid := coalesce(p_size_id, public.first_size_id(p_product_id));
 begin
   insert into public.product_stores (product_id, store_id)
   values (p_product_id, p_store_id)
@@ -272,7 +356,7 @@ begin
 
   select * into v_latest
     from public.price_records
-   where product_id = p_product_id and store_id = p_store_id and slot = 'latest'
+   where product_id = p_product_id and store_id = p_store_id and size_id = v_size and slot = 'latest'
    for update;
 
   if found then
@@ -284,7 +368,7 @@ begin
   end if;
 
   delete from public.price_records
-   where product_id = p_product_id and store_id = p_store_id and slot = 'previous'
+   where product_id = p_product_id and store_id = p_store_id and size_id = v_size and slot = 'previous'
   returning image_path into v_removed;
 
   if v_latest.id is not null then
@@ -292,10 +376,10 @@ begin
   end if;
 
   insert into public.price_records (
-    product_id, store_id, slot, regular_price, volume, quantity, discounts,
+    product_id, store_id, size_id, slot, regular_price, volume, quantity, discounts,
     year_month, event_name, image_path
   ) values (
-    p_product_id, p_store_id, 'latest', p_regular_price, p_volume, p_quantity, coalesce(p_discounts, '[]'::jsonb),
+    p_product_id, p_store_id, v_size, 'latest', p_regular_price, p_volume, p_quantity, coalesce(p_discounts, '[]'::jsonb),
     p_year_month, nullif(btrim(p_event_name), ''), p_image_path
   ) returning * into v_new;
 
@@ -326,6 +410,35 @@ begin
 end;
 $$;
 
+-- サイズを削除する。そのサイズの価格記録も削除され、消えた画像のパスを返す。最後の1つは消せない。
+create or replace function public.delete_product_size(p_size_id uuid)
+returns text[]
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_product uuid;
+  v_paths   text[];
+begin
+  select product_id into v_product from public.product_sizes where id = p_size_id;
+  if not found then
+    return '{}';
+  end if;
+  -- 同じ商品のサイズ削除が同時に走っても最後の1つが残るよう、商品行をロックする
+  perform 1 from public.products where id = v_product for update;
+  if (select count(*) from public.product_sizes where product_id = v_product) <= 1 then
+    raise exception 'サイズは1つ以上必要です' using errcode = 'PT400';
+  end if;
+  select coalesce(array_agg(image_path) filter (where image_path is not null), '{}')
+    into v_paths
+    from public.price_records
+   where size_id = p_size_id;
+  delete from public.product_sizes where id = p_size_id;
+  return v_paths;
+end;
+$$;
+
 -- 店舗の表示順を一括設定（渡した配列の順に 1,2,3...）。順番が変わる行だけ更新する。
 create or replace function public.set_store_order(p_ids uuid[])
 returns void
@@ -346,6 +459,7 @@ $$;
 alter table public.stores         enable row level security;
 alter table public.products       enable row level security;
 alter table public.product_stores enable row level security;
+alter table public.product_sizes  enable row level security;
 alter table public.price_records  enable row level security;
 
 drop policy if exists "authenticated_all" on public.stores;
@@ -357,15 +471,20 @@ create policy "authenticated_all" on public.products
 drop policy if exists "authenticated_all" on public.product_stores;
 create policy "authenticated_all" on public.product_stores
   for all to authenticated using (true) with check (true);
+drop policy if exists "authenticated_all" on public.product_sizes;
+create policy "authenticated_all" on public.product_sizes
+  for all to authenticated using (true) with check (true);
 drop policy if exists "authenticated_all" on public.price_records;
 create policy "authenticated_all" on public.price_records
   for all to authenticated using (true) with check (true);
 
-revoke all on public.stores, public.products, public.product_stores, public.price_records from anon;
-grant select, insert, update, delete on public.stores, public.products, public.product_stores, public.price_records to authenticated;
+revoke all on public.stores, public.products, public.product_sizes, public.product_stores, public.price_records from anon;
+grant select, insert, update, delete on public.stores, public.products, public.product_sizes, public.product_stores, public.price_records to authenticated;
 
-revoke execute on function public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, jsonb, text, text, text) from public, anon;
-grant  execute on function public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, jsonb, text, text, text) to authenticated;
+revoke execute on function public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, jsonb, text, text, text, uuid) from public, anon;
+grant  execute on function public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, jsonb, text, text, text, uuid) to authenticated;
+revoke execute on function public.delete_product_size(uuid) from public, anon;
+grant  execute on function public.delete_product_size(uuid) to authenticated;
 revoke execute on function public.unlink_product_store(uuid, uuid) from public, anon;
 grant  execute on function public.unlink_product_store(uuid, uuid) to authenticated;
 revoke execute on function public.set_store_order(uuid[]) from public, anon;

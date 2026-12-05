@@ -352,10 +352,10 @@ try {
     await page.fill('.search', 'ぼでぃ');
     assert.equal(await page.locator('.product-grid a').count(), 1);
     const cardTxt = await page.textContent('.product-grid');
-    assert.match(cardTxt, /ドラッグA\s*割引後¥1,937\s*1\.61円\/mL/);
+    // 一覧には単価がいちばん安い店舗（通販C 1.27円/mL < ドラッグA 1.61円/mL）だけを出す
     assert.match(cardTxt, /通販C\s*割引後¥1,520\s*1\.27円\/mL/);
-    assert.ok(cardTxt.indexOf('ドラッグA') < cardTxt.indexOf('通販C'), '店舗の固定順');
-    assert.ok(!/スーパーB/.test(cardTxt), '未登録店舗は出さない');
+    assert.ok(!/ドラッグA|スーパーB|ほか/.test(cardTxt), 'ほかの店舗は出さない');
+    assert.equal(await page.locator('.product-card .pc-prices li').count(), 1);
     assert.equal(await page.locator('.product-card img.pc-thumb').count(), 1, 'thumbnail');
     await page.fill('.search', '');
     assert.match(await page.locator('.product-card', { hasText: 'トイレット' }).textContent(), /価格未登録/);
@@ -414,6 +414,87 @@ try {
     assert.equal(left.recs, 0);
     assert.equal(left.imgs, 0);
     assert.equal(left.links, 1, 'スーパーB×トイレットペーパーだけ残る');
+  });
+  await step('サイズ違い（通常・大容量）を同じ店舗で記録し、一覧には最安だけを出す', async () => {
+    const tp = await mock(() => window.__mock.db.products.find((p) => p.name === 'トイレットペーパー').id);
+    const superB = await storeIdOf('スーパーB 本店');
+    await page.goto(`${base}/#/products/${tp}/record?store=${superB}&mode=new`);
+    await page.waitForSelector('[name=size]');
+    assert.deepEqual(await page.locator('[name=size] option').allTextContents(), ['通常', '＋ 新しいサイズを追加']);
+    await fillRecord({ price: 398, volume: 12, quantity: 1 });
+    await save();
+    await page.waitForSelector('.store-card .rec-compare');
+    assert.equal(await page.locator('.size-block').count(), 0, 'サイズが1つなら見出しを出さない');
+    // 記録画面で新しいサイズを追加して記録（容量は自動で入れた値なので空になる）
+    await page.goto(`${base}/#/products/${tp}/record?store=${superB}&mode=new`);
+    await page.waitForSelector('[name=size]');
+    assert.equal(await page.inputValue('[name=volume]'), '12');
+    await page.selectOption('[name=size]', '__new');
+    await page.waitForFunction(() => !document.querySelector('[name=size]').disabled);
+    assert.equal(await page.inputValue('[name=volume]'), '');
+    assert.equal(await page.isVisible('[data-replace-note]'), false);
+    await fillRecord({ price: 698, volume: 24 });
+    await save();
+    assert.match(await page.textContent('[data-error-for=newSize]'), /サイズ名を入力/);
+    await page.fill('[name=newSize]', '通常');
+    await save();
+    assert.match(await page.textContent('[data-error-for=newSize]'), /登録済み/);
+    await page.fill('[name=newSize]', '大容量');
+    await save();
+    await page.waitForSelector('.size-block');
+    assert.deepEqual(await page.locator('.size-name').allTextContents(), ['通常', '大容量']);
+    assert.match(await page.textContent('.sizes-line'), /通常・大容量/);
+    const big = page.locator('.size-block').nth(1);
+    assert.match(await big.textContent(), /¥698/);
+    assert.match(await big.textContent(), /29\.08円/);
+    await shot('08-sizes-detail');
+    // 大容量の「新しい価格を記録」: 大容量の最新の容量が入り、通常に切り替えると通常の容量になる
+    await big.locator('text=大容量の新しい価格を記録').click();
+    await page.waitForSelector('[name=size]');
+    assert.equal(await page.locator('[name=size] option:checked').textContent(), '大容量');
+    assert.equal(await page.inputValue('[name=volume]'), '24');
+    assert.equal(await page.isVisible('[data-replace-note]'), true);
+    await page.locator('[name=size]').selectOption({ label: '通常' });
+    await page.waitForFunction(() => document.querySelector('[name=volume]').value === '12');
+    await fillRecord({ price: 380 });
+    await save();
+    await page.waitForSelector('.size-block');
+    const normal = page.locator('.size-block').nth(0);
+    assert.match(await normal.locator('.rec.latest').textContent(), /¥380|380/);
+    assert.match(await normal.locator('.rec.previous').textContent(), /398/);
+    assert.match(await big.locator('.rec-empty').textContent(), /記録なし/, '大容量の履歴は別');
+    // 一覧: 単価がいちばん安い 大容量（29.08円）だけ
+    await page.goto(`${base}/#/`);
+    await page.waitForSelector('.product-grid a');
+    const card = page.locator('.product-card', { hasText: 'トイレット' });
+    assert.match(await card.textContent(), /スーパーB 本店\s*大容量\s*¥698\s*29\.08円\/ロール/);
+    assert.equal(await card.locator('.pc-prices li').count(), 1);
+    await shot('09-list-cheapest');
+    // 店舗詳細: サイズごとの最新価格
+    await page.goto(`${base}/#/stores/${superB}`);
+    await page.waitForSelector('.store-product');
+    assert.match(await page.textContent('.store-products'), /通常\s*¥380[\s\S]*大容量\s*¥698/);
+    // 商品編集: 名前の変更とサイズの削除（記録も削除）
+    await page.goto(`${base}/#/products/${tp}/edit`);
+    await page.waitForSelector('.size-row');
+    assert.deepEqual(await page.locator('.size-row input').evaluateAll((els) => els.map((e) => e.value)), ['通常', '大容量']);
+    await page.click('[data-add-size]');
+    await page.locator('.size-row input').last().fill('大容量');
+    await save();
+    assert.match(await page.textContent('[data-error-for=sizes]'), /登録済み/);
+    await page.locator('.size-row').last().locator('[data-remove-size]').click();
+    await page.locator('.size-row input').first().fill('12ロール');
+    await shot('10-sizes-edit');
+    await page.locator('.size-row', { has: page.locator('input[value="大容量"]') }).locator('[data-remove-size]').click();
+    assert.equal(await page.locator('[data-remove-size]').isDisabled(), true, '最後の1つは消せない');
+    dialogs.length = 0;
+    await save();
+    await page.waitForURL(new RegExp(`#/products/${tp}$`));
+    await page.waitForSelector('.store-card .rec-compare');
+    assert.match(dialogs[0], /サイズ「大容量」と、その価格記録 1 件/);
+    assert.equal(await page.locator('.size-block').count(), 0);
+    const left = await mock((pid) => ({ sizes: window.__mock.db.sizes.filter((z) => z.product_id === pid).map((z) => z.name), recs: window.__mock.db.records.filter((r) => r.product_id === pid).length }), tp);
+    assert.deepEqual(left, { sizes: ['12ロール'], recs: 2 });
   });
   await step('ログアウト', async () => {
     dialogs.length = 0;

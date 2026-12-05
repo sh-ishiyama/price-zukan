@@ -1,6 +1,6 @@
 // 店舗詳細: その店舗で扱っている商品と最新価格。取扱商品の追加・解除もここからできる。
 import * as api from '../backend.js';
-import { effectivePrice, formatUnitPrice, formatYen } from '../calc.js';
+import { effectivePrice, formatUnitPrice, formatYen, pickThumbnail } from '../calc.js';
 import { checkedValues, checklistHtml, confirmAndSaveLinks, diffIds } from '../links.js';
 import { esc, errorView, kindLabel, loading, setBack, setTitle, toast } from '../ui.js';
 
@@ -20,9 +20,15 @@ export async function render(el, params, ctx) {
     return;
   }
   const linked = products.filter((p) => p.storeIds.includes(store.id));
-  const latestHere = (p) => (p.price_records || []).find((r) => r.store_id === store.id && r.slot === 'latest');
+  // この店舗の最新記録（サイズの表示順）
+  const latestHere = (p) => {
+    const recs = (p.price_records || []).filter((r) => r.store_id === store.id && r.slot === 'latest');
+    const order = new Map((p.sizes || []).map((z, i) => [z.id, i]));
+    return recs.sort((a, b) => (order.get(a.size_id) ?? 0) - (order.get(b.size_id) ?? 0));
+  };
+  const thumbHere = (p) => pickThumbnail((p.price_records || []).filter((r) => r.store_id === store.id));
   try {
-    urls = await api.signedUrls(linked.map((p) => latestHere(p)?.image_path));
+    urls = await api.signedUrls(linked.map(thumbHere));
   } catch {
     urls = new Map();
   }
@@ -32,18 +38,20 @@ export async function render(el, params, ctx) {
 
   const rows = linked
     .map((p) => {
-      const rec = latestHere(p);
-      const url = rec?.image_path ? urls.get(rec.image_path) : null;
-      const price = rec ? effectivePrice(rec) : null;
+      const recs = latestHere(p);
+      const thumb = thumbHere(p);
+      const url = thumb ? urls.get(thumb) : null;
+      const multiSize = (p.sizes || []).length > 1;
+      const priceLine = (rec) => {
+        const price = effectivePrice(rec);
+        const sizeName = multiSize ? p.sizes.find((z) => z.id === rec.size_id)?.name : null;
+        return `<span class="sp-price">${sizeName ? `<span class="sp-size">${esc(sizeName)}</span>` : ''}${price.discounted ? '<span class="pc-tag">割引後</span>' : ''}${esc(formatYen(price.price))} <small>${esc(formatUnitPrice(price.unit))}/${esc(p.unit)}</small></span>`;
+      };
       return `<li><a class="store-product" href="#/products/${esc(p.id)}">
         ${url ? `<img class="sp-thumb" src="${esc(url)}" alt="" loading="lazy">` : '<span class="sp-thumb none" aria-hidden="true">🧴</span>'}
         <span class="sp-body">
           <span class="sp-name">${esc(p.name)}</span>
-          ${
-            price
-              ? `<span class="sp-price">${price.discounted ? '<span class="pc-tag">割引後</span>' : ''}${esc(formatYen(price.price))} <small>${esc(formatUnitPrice(price.unit))}/${esc(p.unit)}</small></span>`
-              : '<span class="sp-price muted">価格未登録</span>'
-          }
+          ${recs.length ? recs.map(priceLine).join('') : '<span class="sp-price muted">価格未登録</span>'}
         </span>
       </a></li>`;
     })

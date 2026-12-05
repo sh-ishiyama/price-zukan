@@ -1,6 +1,6 @@
 // 価格計算・入力検証（DOMやSupabaseに依存しない純粋関数。Node の単体テスト対象）
 
-export const UNIT_PRESETS = ['mL', 'L', 'g', 'kg', '枚', '粒', '錠', '個', '本', 'm', '回'];
+export const UNIT_PRESETS = ['mL', 'L', 'g', 'kg', '枚', '錠', '個', '本', 'm', '回'];
 
 export const DISCOUNT_TYPES = {
   percent: '％引き',
@@ -217,4 +217,51 @@ export function normalizeForSearch(s) {
     .normalize('NFKC')
     .toLowerCase()
     .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+}
+
+// ---------------------------------------------------------------------
+// サイズ（同じ商品の容量違い）
+// ---------------------------------------------------------------------
+export const MAX_SIZE_NAME = 30;
+
+/** サイズを表示順（sort_order → 作成順）に並べた新しい配列 */
+export function sortSizes(sizes) {
+  return [...(sizes || [])].sort(
+    (a, b) => a.sort_order - b.sort_order || String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)),
+  );
+}
+
+/** サイズ名の検証。others は同じ商品のほかのサイズ名。問題がなければ null */
+export function sizeNameError(name, others = []) {
+  const n = String(name ?? '').trim();
+  if (!n) return 'サイズ名を入力してください';
+  if (n.length > MAX_SIZE_NAME) return `サイズ名は${MAX_SIZE_NAME}文字以内で入力してください`;
+  if (others.map((o) => String(o).trim()).includes(n)) return `「${n}」は登録済みです`;
+  return null;
+}
+
+/**
+ * 商品一覧に出す「いちばん安い」記録。各店舗・各サイズの最新記録のうち、
+ * 単価（割引後があればそれ）がいちばん安いもの。同じ単価なら店舗の表示順が先、次にサイズの表示順が先。
+ * @returns {{ record, store, size } | null}
+ */
+export function cheapestLatest(records, stores, sizes = []) {
+  const storeIdx = new Map((stores || []).map((s, i) => [s.id, i]));
+  const sizeIdx = new Map((sizes || []).map((z, i) => [z.id, i]));
+  const candidates = (records || [])
+    .filter((r) => r.slot === 'latest' && storeIdx.has(r.store_id))
+    .map((r) => ({ r, unit: effectivePrice(r).unit ?? Infinity }))
+    .sort(
+      (a, b) =>
+        a.unit - b.unit ||
+        storeIdx.get(a.r.store_id) - storeIdx.get(b.r.store_id) ||
+        (sizeIdx.get(a.r.size_id) ?? 0) - (sizeIdx.get(b.r.size_id) ?? 0),
+    );
+  if (!candidates.length) return null;
+  const record = candidates[0].r;
+  return {
+    record,
+    store: stores[storeIdx.get(record.store_id)],
+    size: (sizes || []).find((z) => z.id === record.size_id) || null,
+  };
 }
