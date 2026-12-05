@@ -212,7 +212,7 @@ try {
     assert.match(await card.locator('.rec.previous').textContent(), /¥2,100/);
   });
   await step('最新の修正: 前回は変わらない', async () => {
-    await storeCard('ドラッグA').locator('text=最新の記録を修正').click();
+    await storeCard('ドラッグA').locator('text=最新を修正').click();
     await page.waitForSelector('.record-form');
     assert.equal(await page.inputValue('[name=regularPrice]'), '2200');
     assert.equal(await page.isDisabled('[name=store]'), true);
@@ -226,8 +226,52 @@ try {
     assert.match(await card.locator('.rec.previous').textContent(), /¥2,100/);
     assert.equal(await mock((img2) => window.__mock.db.storage.has(img2), img2), true, 'previous image intact');
   });
+  await step('前回の記録を修正: 最新は変わらない', async () => {
+    await storeCard('ドラッグA').locator('text=前回を修正').click();
+    await page.waitForSelector('.record-form');
+    assert.match(await page.textContent('#page-title'), /前回の記録を修正/);
+    assert.equal(await page.inputValue('[name=regularPrice]'), '2100');
+    await page.fill('[name=regularPrice]', '2090');
+    await page.fill('[name=eventName]', '修正テスト');
+    await save();
+    await page.waitForSelector('.store-card');
+    const card = storeCard('ドラッグA');
+    assert.match(await card.locator('.rec.previous').textContent(), /¥2,090[\s\S]*/);
+    assert.match(await card.locator('.rec.previous').textContent(), /修正テスト/);
+    assert.match(await card.locator('.rec.latest').textContent(), /¥2,150/);
+    assert.equal(await card.locator('.rec.previous img').count(), 1, 'previous image kept');
+  });
+  await step('クーポン併用（10%引き→100円引き）', async () => {
+    await storeCard('通販C').locator('text=最新を修正').click();
+    await page.waitForSelector('.record-form');
+    assert.equal(await page.isDisabled('[name=couponsStacked]'), true, 'クーポン2つまで併用不可');
+    await fillRecord({ c1: ['percent', 10] });
+    assert.equal(await page.isDisabled('[name=couponsStacked]'), true);
+    await fillRecord({ c2: ['yen', 100] });
+    await page.check('[name=couponsStacked]');
+    await page.fill('[name=coupon2Value]', '100'); // プレビュー更新
+    const pv = await page.textContent('.preview');
+    assert.match(pv, /①②併用 ¥1,620 → ¥1,520/);
+    assert.match(pv, /1\.27円\/mL/);
+    await shot('03c-stacked');
+    await save();
+    await page.waitForSelector('.store-card');
+    const txt = await storeCard('通販C').locator('.rec.latest').textContent();
+    assert.match(txt, /クーポン併用 10%引き＋100円引き/);
+    assert.match(txt, /適用後 ¥1,520/);
+    assert.ok(!/クーポン①/.test(txt), '併用時は個別の行を出さない');
+    // 併用後0円以下はエラー
+    await storeCard('通販C').locator('text=最新を修正').click();
+    await page.waitForSelector('.record-form');
+    assert.equal(await page.isChecked('[name=couponsStacked]'), true, '併用フラグを編集画面に復元');
+    await page.fill('[name=coupon2Value]', '1700');
+    await save();
+    assert.match(await page.textContent('[data-error-for=couponsStacked]'), /併用後の価格が0円以下/);
+    await page.goto(`${base}/#/products/${productId}`);
+    await page.waitForSelector('.store-card');
+  });
   await step('古い画像の削除に失敗しても記録は保存され、警告が出る', async () => {
-    await storeCard('ドラッグA').locator('text=最新の記録を修正').click();
+    await storeCard('ドラッグA').locator('text=最新を修正').click();
     await page.waitForSelector('.record-form');
     await page.check('[name=removeImage]');
     await mock(() => (window.__mock.failNextImageRemoval = true));
@@ -237,7 +281,7 @@ try {
     assert.equal(await storeCard('ドラッグA').locator('.rec.latest img').count(), 0);
   });
   await step('競合検知: 修正中に他端末で更新', async () => {
-    await storeCard('ドラッグA').locator('text=最新の記録を修正').click();
+    await storeCard('ドラッグA').locator('text=最新を修正').click();
     await page.waitForSelector('.record-form');
     await page.fill('[name=regularPrice]', '9999');
     await mock((pid) => { const s = window.__mock.db.stores.find((x) => x.name === 'ドラッグA'); window.__mock.touchLatest(pid, s.id); }, productId);
@@ -274,7 +318,7 @@ try {
     assert.equal(await page.locator('.product-grid a').count(), 1);
     const cardTxt = await page.textContent('.product-grid');
     assert.match(cardTxt, /ドラッグA\s*クーポン¥1,937\s*1\.61円\/mL/);
-    assert.match(cardTxt, /通販C\s*¥1,800\s*1\.5円\/mL/);
+    assert.match(cardTxt, /通販C\s*クーポン¥1,520\s*1\.27円\/mL/);
     assert.ok(cardTxt.indexOf('ドラッグA') < cardTxt.indexOf('通販C'), '店舗の固定順');
     assert.ok(!/スーパーB/.test(cardTxt), '未登録店舗は出さない');
     assert.equal(await page.locator('.product-card img.pc-thumb').count(), 1, 'thumbnail');

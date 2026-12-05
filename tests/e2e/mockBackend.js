@@ -100,8 +100,8 @@ export async function recordNewPrice({ productId, storeId, expectedLatestUpdated
   const imageCleanupFailed = prev?.image_path ? !removeImages([prev.image_path]) : false;
   return { record: clone(rec), imageCleanupFailed };
 }
-export async function editLatest({ record, fields, imageAction, imageBlob }) {
-  const r = db.records.find((x) => x.id === record.id && x.slot === 'latest' && x.updated_at === record.updated_at);
+export async function editRecord({ record, fields, imageAction, imageBlob }) {
+  const r = db.records.find((x) => x.id === record.id && x.slot === record.slot && x.updated_at === record.updated_at);
   if (!r) throw new ConflictError();
   Object.assign(r, fields, { updated_at: now() });
   if (imageAction === 'replace') r.image_path = upload(r.product_id, r.store_id, imageBlob);

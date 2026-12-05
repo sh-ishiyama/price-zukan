@@ -135,7 +135,7 @@ export async function deleteStore(id) {
 // ---------------------------------------------------------------------
 // 商品
 // ---------------------------------------------------------------------
-const LIST_RECORD_COLUMNS = 'store_id, slot, regular_price, volume, quantity, coupon1_type, coupon1_value, coupon2_type, coupon2_value, image_path, updated_at';
+const LIST_RECORD_COLUMNS = 'store_id, slot, regular_price, volume, quantity, coupon1_type, coupon1_value, coupon2_type, coupon2_value, coupons_stacked, image_path, updated_at';
 
 /** 商品一覧。各商品に価格記録（一覧表示に必要な列だけ）を price_records として含める */
 export async function listProducts() {
@@ -207,6 +207,7 @@ export async function recordNewPrice({ productId, storeId, expectedLatestUpdated
         p_year_month: fields.year_month,
         p_event_name: fields.event_name,
         p_image_path: imagePath,
+        p_coupons_stacked: fields.coupons_stacked,
       }),
     );
   } catch (e) {
@@ -219,10 +220,10 @@ export async function recordNewPrice({ productId, storeId, expectedLatestUpdated
 }
 
 /**
- * 最新の記録をその場で修正（前回は変更しない）。
+ * 記録（最新・前回のどちらか）をその場で修正。もう一方の記録は変更しない。
  * imageAction: 'keep' | 'replace' | 'remove'
  */
-export async function editLatest({ record, fields, imageAction, imageBlob }) {
+export async function editRecord({ record, fields, imageAction, imageBlob }) {
   let newPath = null;
   const update = { ...fields };
   if (imageAction === 'replace') {
@@ -234,7 +235,7 @@ export async function editLatest({ record, fields, imageAction, imageBlob }) {
   let rows;
   try {
     rows = await run(
-      sb().from('price_records').update(update).eq('id', record.id).eq('slot', 'latest').eq('updated_at', record.updated_at).select(),
+      sb().from('price_records').update(update).eq('id', record.id).eq('slot', record.slot).eq('updated_at', record.updated_at).select(),
     );
     if (!rows.length) throw new ConflictError();
   } catch (e) {

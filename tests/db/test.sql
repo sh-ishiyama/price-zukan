@@ -57,6 +57,36 @@ begin
   select * into rec from price_records where product_id = p and store_id = s1 and slot = 'previous';
   assert rec.regular_price = 2100, 'previous untouched by edit';
 
+  -- 前回の記録も updated_at 条件付きで修正できる（最新は変わらない）
+  select * into rec from price_records where product_id = p and store_id = s1 and slot = 'previous';
+  update price_records set event_name = '修正済み' where id = rec.id and updated_at = rec.updated_at;
+  get diagnostics cnt = row_count; assert cnt = 1, 'edit previous';
+  select regular_price into cnt from price_records where product_id = p and store_id = s1 and slot = 'latest';
+  assert cnt = 2150, 'latest untouched by previous edit';
+
+  -- クーポン併用（①15%引き → ②500円引き）
+  select updated_at into t from price_records where product_id = p and store_id = s1 and slot = 'latest';
+  r := record_new_price(p, s1, t, 1980, 400, 3, 'percent', 15, 'yen', 500, '2026-12', null, null, true);
+  assert (r->'record'->>'stacked_price')::int = 1183, 'stacked price: ' || coalesce(r->'record'->>'stacked_price', 'null');
+  assert (r->'record'->>'coupon1_price')::int = 1683 and (r->'record'->>'coupon2_price')::int = 1480, 'individual prices kept';
+  -- 併用フラグ省略時は false（旧クライアント互換）
+  t := (r->'record'->>'updated_at')::timestamptz;
+  r := record_new_price(p, s1, t, 1980, 400, 3, 'percent', 15, 'yen', 500, '2026-12', null, null);
+  assert (r->'record'->>'coupons_stacked')::boolean = false and (r->'record'->>'stacked_price') is null, 'default not stacked';
+  -- 併用後0円以下・クーポン1つでの併用は拒否
+  begin
+    insert into price_records(product_id, store_id, slot, regular_price, volume, quantity, coupon1_type, coupon1_value, coupon2_type, coupon2_value, coupons_stacked, year_month)
+      values (p, s2, 'previous', 600, 1, 1, 'percent', 50, 'yen', 300, true, '2026-12');
+    assert false, 'stacked <=0 must fail';
+  exception when check_violation then null;
+  end;
+  begin
+    insert into price_records(product_id, store_id, slot, regular_price, volume, quantity, coupon1_type, coupon1_value, coupons_stacked, year_month)
+      values (p, s2, 'previous', 600, 1, 1, 'percent', 50, true, '2026-12');
+    assert false, 'stacked with one coupon must fail';
+  exception when check_violation then null;
+  end;
+
   -- 別店舗は独立
   perform record_new_price(p, s2, null, 1800, 1200, 1, null, null, null, null, '2026-12', null, null);
   select count(*) into cnt from price_records where store_id = s1; assert cnt = 2, 's1 untouched';

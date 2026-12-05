@@ -260,3 +260,7 @@ fieldset.coupon select { flex: 0 0 112px; }
   .rec-compare { grid-template-columns: 1fr; }
 }
 .product-grid > li { margin: 0; }
+.stack-field { margin: -4px 0 12px; }
+.pv-row.stacked b { font-weight: 700; }
+.rec-edit { margin-top: 8px; width: 100%; }
+.btn-row .btn.block { flex: 1 1 100%; }

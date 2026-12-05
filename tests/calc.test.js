@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyCoupon, unitPrice, validateRecord, describeRecord, formatUnitPrice, normalizeForSearch, currentYearMonth } from '../js/calc.js';
+import { applyCoupon, applyStacked, unitPrice, validateRecord, describeRecord, formatUnitPrice, normalizeForSearch, currentYearMonth } from '../js/calc.js';
 
 test('％引きは割引額の円未満を切り捨てる', () => {
   assert.deepEqual(applyCoupon(1980, 'percent', 15), { ok: true, price: 1683, discount: 297 });
@@ -70,4 +70,33 @@ test('表示・検索ヘルパー', () => {
   assert.equal(normalizeForSearch('シャンプー'), normalizeForSearch('しゃんぷー'));
   assert.equal(normalizeForSearch('ＡＢＣ'), 'abc');
   assert.equal(currentYearMonth(new Date(2026, 0, 5)), '2026-01');
+});
+
+test('クーポン併用: ①→②の順に適用', () => {
+  assert.equal(applyStacked(1980, { type: 'percent', value: 15 }, { type: 'yen', value: 500 }).price, 1183);
+  assert.equal(applyStacked(1980, { type: 'yen', value: 500 }, { type: 'percent', value: 15 }).price, 1258); // 1480 → 222円引き
+  assert.equal(applyStacked(1000, { type: 'percent', value: 10 }, { type: 'percent', value: 10 }).price, 810);
+  const ng = applyStacked(600, { type: 'percent', value: 50 }, { type: 'yen', value: 300 });
+  assert.equal(ng.ok, false);
+  assert.match(ng.error, /併用後/);
+});
+
+test('validateRecord: 併用', () => {
+  const base = { regularPrice: '1980', volume: '400', quantity: '3', yearMonth: '2026-12' };
+  const ok = validateRecord({ ...base, coupon1Type: 'percent', coupon1Value: '15', coupon2Type: 'yen', coupon2Value: '500', couponsStacked: true });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.value.coupons_stacked, true);
+  const one = validateRecord({ ...base, coupon1Type: 'percent', coupon1Value: '15', couponsStacked: true });
+  assert.match(one.errors.couponsStacked, /2つ/);
+  const zero = validateRecord({ ...base, regularPrice: '600', coupon1Type: 'percent', coupon1Value: '50', coupon2Type: 'yen', coupon2Value: '300', couponsStacked: true });
+  assert.match(zero.errors.couponsStacked, /0円以下/);
+  const off = validateRecord({ ...base, coupon1Type: 'percent', coupon1Value: '15', coupon2Type: 'yen', coupon2Value: '500' });
+  assert.equal(off.value.coupons_stacked, false);
+});
+
+test('describeRecord: 併用時は併用後の価格1行', () => {
+  const d = describeRecord({ regular_price: 1980, volume: '400', quantity: 3, coupon1_type: 'percent', coupon1_value: '15', coupon2_type: 'yen', coupon2_value: '500', coupons_stacked: true });
+  assert.equal(d.coupons.length, 1);
+  assert.equal(d.coupons[0].price, 1183);
+  assert.match(d.coupons[0].label, /併用 15%引き＋500円引き/);
 });

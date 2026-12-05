@@ -7,7 +7,7 @@ function fmtYm(ym) {
   return `${y}年${Number(m)}月`;
 }
 
-function recordBlock(rec, label, unit, urls) {
+function recordBlock(rec, label, unit, urls, editHref) {
   if (!rec) {
     return `<div class="rec rec-empty"><div class="rec-head">${label}</div><p class="muted">記録なし</p></div>`;
   }
@@ -39,6 +39,7 @@ function recordBlock(rec, label, unit, urls) {
       ${mainLines}
       <div class="regular">通常 ${esc(formatYen(rec.regular_price))}（${esc(Number(rec.volume))}${esc(unit)}×${esc(rec.quantity)}）<br>単価 ${esc(formatUnitPrice(d.regular.unit))}${per}</div>
       ${img}
+      ${editHref ? `<a class="btn small rec-edit" href="${editHref}">${label}を修正</a>` : ''}
     </div>`;
 }
 
@@ -79,12 +80,11 @@ export async function render(el, params, ctx) {
       }
       return `<section class="card store-card" data-store="${esc(s.id)}">${head}
         <div class="rec-compare">
-          ${recordBlock(recs.latest, '最新', product.unit, urls)}
-          ${recordBlock(recs.previous, '前回', product.unit, urls)}
+          ${recordBlock(recs.latest, '最新', product.unit, urls, `${base}&mode=edit&slot=latest`)}
+          ${recordBlock(recs.previous, '前回', product.unit, urls, `${base}&mode=edit&slot=previous`)}
         </div>
         <div class="btn-row">
-          <a class="btn primary" href="${base}&mode=new">新しい価格を記録</a>
-          <a class="btn" href="${base}&mode=edit">最新の記録を修正</a>
+          <a class="btn primary block" href="${base}&mode=new">新しい価格を記録</a>
         </div>
       </section>`;
     })

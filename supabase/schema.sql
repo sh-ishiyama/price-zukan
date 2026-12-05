@@ -103,6 +103,29 @@ create table if not exists public.price_records (
 
 create index if not exists price_records_store_idx on public.price_records(store_id);
 
+-- ---------------------------------------------------------------------
+-- 追加 (v2): クーポン①②の併用。true のとき ①適用後の価格に ② を適用する。
+-- 既存環境でもこのファイルを再実行すれば列が追加される。
+-- ---------------------------------------------------------------------
+alter table public.price_records add column if not exists coupons_stacked boolean not null default false;
+alter table public.price_records add column if not exists stacked_price integer generated always as (
+  case when coupons_stacked then
+    public.coupon_price(public.coupon_price(regular_price, coupon1_type, coupon1_value), coupon2_type, coupon2_value)
+  end
+) stored;
+alter table public.price_records add column if not exists stacked_unit_price numeric generated always as (
+  case when coupons_stacked then
+    public.coupon_price(public.coupon_price(regular_price, coupon1_type, coupon1_value), coupon2_type, coupon2_value) / (volume * quantity)
+  end
+) stored;
+alter table public.price_records drop constraint if exists coupons_stacked_valid;
+alter table public.price_records add constraint coupons_stacked_valid check (
+  not coupons_stacked or (
+    coupon1_type is not null and coupon2_type is not null and
+    public.coupon_price(public.coupon_price(regular_price, coupon1_type, coupon1_value), coupon2_type, coupon2_value) > 0
+  )
+);
+
 drop trigger if exists stores_touch on public.stores;
 create trigger stores_touch before update on public.stores
   for each row execute function public.touch_updated_at();
@@ -119,6 +142,9 @@ create trigger price_records_touch before update on public.price_records
 -- 他端末で先に更新されていたら SQLSTATE PT409（HTTP 409）で失敗させる。
 -- 戻り値の removed_image_path は削除された前回記録の画像。クライアントが保存成功後に Storage から消す。
 -- ---------------------------------------------------------------------
+-- v1 の引数構成の関数を置き換える（併用フラグを追加）
+drop function if exists public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, text, numeric, text, numeric, text, text, text);
+
 create or replace function public.record_new_price(
   p_product_id uuid,
   p_store_id uuid,
@@ -132,7 +158,8 @@ create or replace function public.record_new_price(
   p_coupon2_value numeric,
   p_year_month text,
   p_event_name text,
-  p_image_path text
+  p_image_path text,
+  p_coupons_stacked boolean default false
 )
 returns jsonb
 language plpgsql
@@ -167,11 +194,11 @@ begin
 
   insert into public.price_records (
     product_id, store_id, slot, regular_price, volume, quantity,
-    coupon1_type, coupon1_value, coupon2_type, coupon2_value,
+    coupon1_type, coupon1_value, coupon2_type, coupon2_value, coupons_stacked,
     year_month, event_name, image_path
   ) values (
     p_product_id, p_store_id, 'latest', p_regular_price, p_volume, p_quantity,
-    p_coupon1_type, p_coupon1_value, p_coupon2_type, p_coupon2_value,
+    p_coupon1_type, p_coupon1_value, p_coupon2_type, p_coupon2_value, coalesce(p_coupons_stacked, false),
     p_year_month, nullif(btrim(p_event_name), ''), p_image_path
   ) returning * into v_new;
 
@@ -217,8 +244,8 @@ create policy "authenticated_all" on public.price_records
 revoke all on public.stores, public.products, public.price_records from anon;
 grant select, insert, update, delete on public.stores, public.products, public.price_records to authenticated;
 
-revoke execute on function public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, text, numeric, text, numeric, text, text, text) from public, anon;
-grant  execute on function public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, text, numeric, text, numeric, text, text, text) to authenticated;
+revoke execute on function public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, text, numeric, text, numeric, text, text, text, boolean) from public, anon;
+grant  execute on function public.record_new_price(uuid, uuid, timestamptz, integer, numeric, integer, text, numeric, text, numeric, text, text, text, boolean) to authenticated;
 revoke execute on function public.set_store_order(uuid[]) from public, anon;
 grant  execute on function public.set_store_order(uuid[]) to authenticated;
 
@@ -241,3 +268,6 @@ create policy "price_images_update" on storage.objects
 drop policy if exists "price_images_delete" on storage.objects;
 create policy "price_images_delete" on storage.objects
   for delete to authenticated using (bucket_id = 'price-images');
+
+-- API（PostgREST）に関数・列の変更を反映させる
+notify pgrst, 'reload schema';

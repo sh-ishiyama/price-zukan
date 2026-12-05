@@ -32,6 +32,18 @@ export function applyCoupon(price, type, value) {
   return { ok: false, error: 'クーポン種別が不正です' };
 }
 
+/**
+ * クーポン2つの併用。①を適用した後の価格に②を適用する（％引きの端数は各段階で割引額を切り捨て）。
+ * 例: 1,980円 → ①15%引き 1,683円 → ②500円引き 1,183円
+ */
+export function applyStacked(price, c1, c2) {
+  const r1 = applyCoupon(price, c1.type, c1.value);
+  if (!r1.ok) return r1;
+  const r2 = applyCoupon(r1.price, c2.type, c2.value);
+  if (!r2.ok) return { ok: false, error: r2.error === '適用後価格が0円以下になります' ? '併用後の価格が0円以下になります' : r2.error };
+  return { ok: true, price: r2.price, discount: price - r2.price, afterFirst: r1.price };
+}
+
 /** 単位あたりの価格 = 価格 ÷（容量 × 入数） */
 export function unitPrice(price, volume, quantity) {
   const total = volume * quantity;
@@ -106,6 +118,15 @@ export function validateRecord(raw) {
     coupons.push({ type, value });
   });
 
+  const wantsStacked = raw.couponsStacked === true || raw.couponsStacked === 'on';
+  if (wantsStacked && !errors.regularPrice && !errors.coupon1Value && !errors.coupon2Value) {
+    if (coupons.length < 2) errors.couponsStacked = '併用するにはクーポンを2つ入力してください';
+    else {
+      const r = applyStacked(price, coupons[0], coupons[1]);
+      if (!r.ok) errors.couponsStacked = r.error;
+    }
+  }
+
   const ym = String(raw.yearMonth ?? '').trim();
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym)) errors.yearMonth = '記録年月を YYYY-MM 形式で入力してください';
 
@@ -126,6 +147,7 @@ export function validateRecord(raw) {
           coupon1_value: coupons[0]?.value ?? null,
           coupon2_type: coupons[1]?.type ?? null,
           coupon2_value: coupons[1]?.value ?? null,
+          coupons_stacked: wantsStacked && coupons.length === 2,
           year_month: ym,
           event_name: eventName || null,
         }
@@ -140,6 +162,21 @@ export function validateRecord(raw) {
 export function describeRecord(rec) {
   const regular = { price: rec.regular_price, unit: unitPrice(rec.regular_price, Number(rec.volume), rec.quantity) };
   const coupons = [];
+  const total = Number(rec.volume) * rec.quantity;
+  if (rec.coupons_stacked && rec.coupon1_type && rec.coupon2_type) {
+    const c1 = { type: rec.coupon1_type, value: Number(rec.coupon1_value) };
+    const c2 = { type: rec.coupon2_type, value: Number(rec.coupon2_value) };
+    const r = applyStacked(rec.regular_price, c1, c2);
+    if (r.ok) {
+      coupons.push({
+        label: `クーポン併用 ${formatCoupon(c1.type, c1.value)}＋${formatCoupon(c2.type, c2.value)}`,
+        price: r.price,
+        unit: unitPrice(r.price, total, 1),
+        stacked: true,
+      });
+      return { regular, coupons };
+    }
+  }
   [1, 2].forEach((n) => {
     const type = rec[`coupon${n}_type`];
     if (!type) return;

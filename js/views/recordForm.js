@@ -1,5 +1,5 @@
 import * as api from '../backend.js';
-import { COUPON_TYPES, applyCoupon, currentYearMonth, formatUnitPrice, formatYen, unitPrice, validateRecord } from '../calc.js';
+import { COUPON_TYPES, applyCoupon, applyStacked, currentYearMonth, formatUnitPrice, formatYen, unitPrice, validateRecord } from '../calc.js';
 import { prepareImage } from '../image.js';
 import { clearErrorOnInput, esc, errorView, kindLabel, loading, setBack, setTitle, showFieldErrors, toast } from '../ui.js';
 
@@ -24,8 +24,10 @@ function couponFields(n, rec) {
 export async function render(el, params, ctx) {
   const productId = params.id;
   let mode = params.mode === 'edit' ? 'edit' : 'new';
+  const slot = params.slot === 'previous' ? 'previous' : 'latest'; // 修正対象（最新 / 前回）
+  const slotLabel = slot === 'previous' ? '前回' : '最新';
   setBack(`#/products/${productId}`);
-  setTitle(mode === 'edit' ? '最新の記録を修正' : '新しい価格を記録');
+  setTitle(mode === 'edit' ? `${slotLabel}の記録を修正` : '新しい価格を記録');
   loading(el);
 
   let product, stores, recs;
@@ -50,15 +52,16 @@ export async function render(el, params, ctx) {
     return errorView(el, e, () => render(el, params, ctx));
   }
   if (!ctx.isCurrent()) return;
-  if (mode === 'edit' && !recs.latest) {
-    toast('修正できる最新の記録がありません。新しい価格を記録してください。', 'warn');
+  if (mode === 'edit' && !recs[slot]) {
+    toast(`修正できる${slotLabel}の記録がありません（他の端末で更新された可能性があります）。`, 'warn');
     mode = 'new';
     setTitle('新しい価格を記録');
   }
 
   // 編集開始時点のデータ（競合検知の基準）
   let latest = recs.latest;
-  const src = mode === 'edit' ? latest : null;
+  const target = mode === 'edit' ? recs[slot] : null; // 修正する記録
+  const src = target;
   const unit = product.unit;
   let currentImageUrl = null;
   if (src?.image_path) currentImageUrl = (await api.signedUrls([src.image_path])).get(src.image_path) || null;
@@ -68,7 +71,7 @@ export async function render(el, params, ctx) {
     <form class="card form record-form" novalidate>
       <p class="product-name">${esc(product.name)}</p>
       ${mode === 'new' ? `<p class="note" data-replace-note ${latest ? '' : 'hidden'}>保存すると現在の「最新」が「前回」になり、それまでの「前回」の記録と画像は削除されます。</p>` : ''}
-      ${mode === 'edit' ? '<p class="note">最新の記録を書き換えます。前回の記録は変更されません。</p>' : ''}
+      ${mode === 'edit' ? `<p class="note">${slotLabel}の記録を書き換えます。${slot === 'previous' ? '最新' : '前回'}の記録は変更されません。</p>` : ''}
       <div class="image-field">
         <label class="photo-picker">
           <input name="image" type="file" accept="image/*,.heic,.heif" class="visually-hidden">
@@ -107,6 +110,10 @@ export async function render(el, params, ctx) {
       </div>
       ${couponFields(1, src)}
       ${couponFields(2, src)}
+      <div class="stack-field">
+        <label class="check"><input type="checkbox" name="couponsStacked" ${src?.coupons_stacked ? 'checked' : ''} ${src?.coupon1_type && src?.coupon2_type ? '' : 'disabled'}> クーポン①と②を併用する（①を使った後の価格に②を適用）</label>
+        <small class="field-error" data-error-for="couponsStacked" hidden></small>
+      </div>
       <div class="preview" aria-live="polite"></div>
       <div class="grid2">
         <label>記録年月 <span class="req">必須</span>
@@ -179,9 +186,28 @@ export async function render(el, params, ctx) {
           : `<div class="pv-row error">クーポン${n === 1 ? '①' : '②'}: ${esc(r.error)}</div>`,
       );
     });
+    const c1 = { type: form.coupon1Type.value, value: Number(String(form.coupon1Value.value).normalize('NFKC')) };
+    const c2 = { type: form.coupon2Type.value, value: Number(String(form.coupon2Value.value).normalize('NFKC')) };
+    if (form.couponsStacked.checked && c1.type && c2.type && form.coupon1Value.value.trim() && form.coupon2Value.value.trim()) {
+      const r = applyStacked(price, c1, c2);
+      lines.push(
+        r.ok
+          ? `<div class="pv-row coupon stacked"><span>①②併用 ${esc(formatYen(r.afterFirst))} → <b>${esc(formatYen(r.price))}</b></span><strong>${esc(formatUnitPrice(unitPrice(r.price, vol, qty)))}/${esc(unit)}</strong></div>`
+          : `<div class="pv-row error">併用: ${esc(r.error)}</div>`,
+      );
+    }
     preview.innerHTML = `<div class="pv-title">計算結果（${esc(vol)}${esc(unit)} × ${esc(qty)} = ${esc(+(vol * qty).toFixed(3))}${esc(unit)}）</div>${lines.join('')}`;
   };
 
+  // 併用チェックはクーポンが2つ選ばれているときだけ有効
+  const syncStackBox = () => {
+    const both = !!(form.coupon1Type.value && form.coupon2Type.value);
+    form.couponsStacked.disabled = !both;
+    if (!both) {
+      form.couponsStacked.checked = false;
+      form.querySelector('[data-error-for="couponsStacked"]').hidden = true;
+    }
+  };
   [1, 2].forEach((n) => {
     form[`coupon${n}Type`].addEventListener('change', () => {
       const type = form[`coupon${n}Type`].value;
@@ -193,6 +219,7 @@ export async function render(el, params, ctx) {
         form.querySelector(`[data-error-for="coupon${n}Value"]`).hidden = true;
       }
       form.querySelector(`[data-suffix="${n}"]`).textContent = type === 'yen' ? '円' : type === 'percent' ? '%' : '';
+      syncStackBox();
       updatePreview();
     });
   });
@@ -261,6 +288,7 @@ export async function render(el, params, ctx) {
     e.preventDefault();
     if (imageBusy) return toast('画像の処理が終わるまでお待ちください', 'warn');
     const raw = Object.fromEntries(['regularPrice', 'volume', 'quantity', 'coupon1Type', 'coupon1Value', 'coupon2Type', 'coupon2Value', 'yearMonth', 'eventName'].map((k) => [k, form[k].value]));
+    raw.couponsStacked = form.couponsStacked.checked;
     const v = validateRecord(raw);
     showFieldErrors(form, v.errors);
     if (!v.ok) {
@@ -282,7 +310,7 @@ export async function render(el, params, ctx) {
         });
       } else {
         const imageAction = imageBlob ? 'replace' : form.removeImage?.checked ? 'remove' : 'keep';
-        result = await api.editLatest({ record: latest, fields: v.value, imageAction, imageBlob });
+        result = await api.editRecord({ record: target, fields: v.value, imageAction, imageBlob });
       }
       if (result.imageCleanupFailed) toast('保存しました（古い画像ファイルの削除に失敗しました。記録は正しく保存されています）', 'warn');
       else toast('保存しました');
@@ -293,7 +321,7 @@ export async function render(el, params, ctx) {
       btn.textContent = '保存';
       if (err instanceof api.ConflictError) {
         alert(err.message + '\n\n（入力中の内容は破棄されます）');
-        return render(el, { ...params, mode, store: store.id }, ctx);
+        return render(el, { ...params, mode, slot, store: store.id }, ctx);
       }
       toast('保存に失敗しました: ' + err.message, 'error');
     }
