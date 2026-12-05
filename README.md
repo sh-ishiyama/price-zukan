@@ -33,7 +33,7 @@
 |---|---|
 | ％引きの端数 | **割引額の円未満を切り捨て**（例: 1,980円の15%引き → 割引297円 → 1,683円）。％は小数第1位まで入力可 |
 | 円引き | 1円以上の整数。適用後が0円以下になる値はエラー |
-| 割引（クーポン） | 1記録に5件まで登録できる（種類は％引き・円引き）。各割引の「適用」にチェックしたものだけを、**リストの上から順に**適用する（▲▼で順番を入れ替え。例: 円引き→％引き と ％引き→円引き で結果が変わる）。％引きの端数は各段階で切り捨て。チェックを外した割引は「未適用の割引」として記録だけ残り、価格計算には入らない。新規記録は割引なしで始まり、修正時は保存済みの割引と順番を引き継ぐ |
+| 割引（クーポン） | 1記録に5件まで登録できる（種類は％引き・円引き）。各割引の「適用」にチェックしたものだけを、**リストの上から順に**適用する（▲▼で順番を入れ替え。例: 円引き→％引き と ％引き→円引き で結果が変わる）。％引きの端数は各段階で切り捨て。チェックを外した割引は「未適用の割引」として記録だけ残り、価格計算には入らない。「＋ 割引を追加」で追加した欄は％引きが初期値（円引きに切り替え可）。新規記録は割引なしで始まり、修正時は保存済みの割引と順番を引き継ぐ |
 | 取扱（商品×店舗） | 商品詳細・一覧・店舗詳細には取扱登録のある組み合わせだけを表示。取扱から外すと、その組み合わせの価格記録と画像も削除する（記録がある場合は確認ダイアログを出す） |
 | 単価 | `価格 ÷（容量 × 入数）`。「1単位あたり ○円」で表示（1円未満は有効数字3桁、それ以外は小数2桁まで） |
 | 通常価格 | 税込・1円以上の整数 |
@@ -73,11 +73,14 @@ tests/                  単体テスト・DB テスト・E2E テスト
 stores         id, name, kind('store'|'ec'), sort_order, created_at, updated_at
 products       id, name, unit, created_at, updated_at
 price_records  id, product_id → products (cascade), store_id → stores (cascade),
+               (product_id, store_id) → product_stores (cascade)
                slot('latest'|'previous')  ※ (product_id, store_id, slot) は一意 = 最大2件
                regular_price, volume, quantity,
-               coupon1_type/value, coupon2_type/value, year_month, event_name, image_path,
-               unit_price, coupon1_price, coupon2_price, coupon1_unit_price, coupon2_unit_price（生成列）,
+               discounts（jsonb 配列 [{type:'percent'|'yen', value, applied}]、並び順 = 適用順、最大5件）,
+               year_month, event_name, image_path,
+               unit_price, final_price, final_unit_price（生成列）,
                created_at, updated_at
+product_stores product_id → products (cascade), store_id → stores (cascade), created_at  ※ 取扱
 ```
 
 - 「新しい価格を記録」は DB 関数 `record_new_price` が 1 トランザクションで実行します。編集を始めた時点の最新の `updated_at` と一致しなければ `CONFLICT`（HTTP 409）になります。

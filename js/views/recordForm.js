@@ -260,7 +260,7 @@ export async function render(el, params, ctx) {
   });
   addBtn.addEventListener('click', () => {
     if (discounts.length >= MAX_DISCOUNTS) return;
-    discounts.push({ type: 'yen', value: '', applied: true });
+    discounts.push({ type: 'percent', value: '', applied: true }); // 実際に多い％引きを初期値にする
     drawDiscounts();
     list.querySelector('.discount-row:last-child [data-f="value"]').focus();
   });

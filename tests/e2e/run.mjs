@@ -58,6 +58,7 @@ async function addDiscount(type, value, applied = true) {
   await page.click('[data-add-discount]');
   const row = page.locator('.discount-row').last();
   assert.equal(await row.locator('[data-f=value]').inputValue(), '', '追加した割引欄は空欄（0が入らない）');
+  assert.equal(await row.locator('[data-f=type]').inputValue(), 'percent', '追加した割引は％引きが初期値');
   await row.locator('[data-f=type]').selectOption(type);
   const r = page.locator('.discount-row').last(); // 種類変更で行が描き直される
   await r.locator('[data-f=value]').fill(String(value));
