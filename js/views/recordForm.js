@@ -1,24 +1,37 @@
 import * as api from '../backend.js';
-import { COUPON_TYPES, applyCoupon, applyStacked, currentYearMonth, formatUnitPrice, formatYen, unitPrice, validateRecord } from '../calc.js';
+import {
+  DISCOUNT_TYPES,
+  MAX_DISCOUNTS,
+  applyDiscounts,
+  currentYearMonth,
+  formatDiscount,
+  formatUnitPrice,
+  formatYen,
+  recordDiscounts,
+  unitPrice,
+  validateRecord,
+} from '../calc.js';
 import { prepareImage } from '../image.js';
 import { clearErrorOnInput, esc, errorView, kindLabel, loading, setBack, setTitle, showFieldErrors, toast } from '../ui.js';
 
-function couponFields(n, rec) {
-  const type = rec?.[`coupon${n}_type`] || '';
-  const value = rec?.[`coupon${n}_value`] ?? '';
-  return `
-    <fieldset class="coupon">
-      <legend>クーポン${n === 1 ? '①' : '②'}（任意）</legend>
-      <div class="row">
-        <select name="coupon${n}Type" aria-label="クーポン${n}の種別">
-          <option value="">なし</option>
-          ${Object.entries(COUPON_TYPES).map(([k, v]) => `<option value="${k}" ${k === type ? 'selected' : ''}>${v}</option>`).join('')}
-        </select>
-        <input name="coupon${n}Value" type="text" inputmode="decimal" value="${esc(value === null ? '' : Number(value))}" placeholder="割引値" ${type ? '' : 'disabled'} aria-label="クーポン${n}の割引値">
-        <span class="suffix" data-suffix="${n}">${type === 'yen' ? '円' : type === 'percent' ? '%' : ''}</span>
-      </div>
-      <small class="field-error" data-error-for="coupon${n}Value" hidden></small>
-    </fieldset>`;
+const num = (v) => Number(String(v ?? '').normalize('NFKC').replace(/[,\s]/g, ''));
+
+/** 割引1行。並び順 = 適用順 */
+function discountRowHtml(d, i, count) {
+  return `<li class="discount-row" data-i="${i}">
+    <span class="d-order">${i + 1}</span>
+    <label class="d-apply"><input type="checkbox" data-f="applied" ${d.applied ? 'checked' : ''}> 適用</label>
+    <select data-f="type" aria-label="割引${i + 1}の種類">
+      ${Object.entries(DISCOUNT_TYPES).map(([k, v]) => `<option value="${k}" ${k === d.type ? 'selected' : ''}>${v}</option>`).join('')}
+    </select>
+    <input data-f="value" type="text" inputmode="decimal" value="${esc(d.value)}" placeholder="${d.type === 'yen' ? '例: 50' : '例: 10'}" aria-label="割引${i + 1}の値">
+    <span class="suffix">${d.type === 'yen' ? '円' : '%'}</span>
+    <span class="d-btns">
+      <button type="button" class="btn icon" data-act="up" ${i === 0 ? 'disabled' : ''} aria-label="割引${i + 1}を上へ">▲</button>
+      <button type="button" class="btn icon" data-act="down" ${i === count - 1 ? 'disabled' : ''} aria-label="割引${i + 1}を下へ">▼</button>
+      <button type="button" class="btn icon danger" data-act="remove" aria-label="割引${i + 1}を削除">✕</button>
+    </span>
+  </li>`;
 }
 
 export async function render(el, params, ctx) {
@@ -30,9 +43,9 @@ export async function render(el, params, ctx) {
   setTitle(mode === 'edit' ? `${slotLabel}の記録を修正` : '新しい価格を記録');
   loading(el);
 
-  let product, stores, recs;
+  let product, stores, linkedIds, recs;
   try {
-    [product, stores] = await Promise.all([api.getProduct(productId), api.listStores()]);
+    [product, stores, linkedIds] = await Promise.all([api.getProduct(productId), api.listStores(), api.getProductStoreIds(productId)]);
   } catch (e) {
     return errorView(el, e, () => render(el, params, ctx));
   }
@@ -45,7 +58,11 @@ export async function render(el, params, ctx) {
     el.innerHTML = '<div class="card"><p>先に店舗を登録してください。</p><a class="btn primary" href="#/stores">店舗管理へ</a></div>';
     return;
   }
-  let store = stores.find((s) => s.id === params.store) || stores[0];
+  // 取扱店舗を先に、それ以外は「保存すると取扱に追加」として後ろに並べる
+  const linked = new Set(linkedIds);
+  const linkedStores = stores.filter((s) => linked.has(s.id));
+  const otherStores = stores.filter((s) => !linked.has(s.id));
+  let store = stores.find((s) => s.id === params.store) || linkedStores[0] || stores[0];
   try {
     recs = await api.getRecords(productId, store.id);
   } catch (e) {
@@ -91,7 +108,17 @@ export async function render(el, params, ctx) {
       </div>
       <label>店舗
         <select name="store" ${mode === 'edit' ? 'disabled' : ''}>
-          ${stores.map((s) => `<option value="${esc(s.id)}" ${s.id === store.id ? 'selected' : ''}>${esc(s.name)}（${kindLabel(s.kind)}）</option>`).join('')}
+          ${[
+            [linkedStores, '取扱店舗'],
+            [otherStores, 'その他の店舗（保存すると取扱店舗に追加）'],
+          ]
+            .filter(([list]) => list.length)
+            .map(
+              ([list, label]) => `<optgroup label="${label}">${list
+                .map((s) => `<option value="${esc(s.id)}" ${s.id === store.id ? 'selected' : ''}>${esc(s.name)}（${kindLabel(s.kind)}）</option>`)
+                .join('')}</optgroup>`,
+            )
+            .join('')}
         </select>
       </label>
       <label>通常価格（税込） <span class="req">必須</span>
@@ -108,12 +135,13 @@ export async function render(el, params, ctx) {
           <small class="field-error" data-error-for="quantity" hidden></small>
         </label>
       </div>
-      ${couponFields(1, src)}
-      ${couponFields(2, src)}
-      <div class="stack-field">
-        <label class="check"><input type="checkbox" name="couponsStacked" ${src?.coupon1_type && src?.coupon2_type ? (src.coupons_stacked ? 'checked' : '') : 'disabled'}> クーポン①と②を併用する（①を使った後の価格に②を適用）</label>
-        <small class="field-error" data-error-for="couponsStacked" hidden></small>
-      </div>
+      <fieldset class="discounts">
+        <legend>割引・クーポン（任意・${MAX_DISCOUNTS}件まで）</legend>
+        <p class="muted">「適用」にチェックした割引を、<b>上から順に</b>適用します。▲▼で順番を入れ替えられます（例: 円引き → ％引き）。</p>
+        <ol class="discount-list"></ol>
+        <button type="button" class="btn small" data-add-discount>＋ 割引を追加</button>
+        <small class="field-error" data-error-for="discounts" hidden></small>
+      </fieldset>
       <div class="preview" aria-live="polite"></div>
       <div class="grid2">
         <label>記録年月 <span class="req">必須</span>
@@ -130,6 +158,8 @@ export async function render(el, params, ctx) {
 
   const form = el.querySelector('form');
   const preview = form.querySelector('.preview');
+  // 割引の編集中の状態（修正時は保存済みの割引を引き継ぐ）
+  const discounts = recordDiscounts(src).map((d) => ({ type: d.type, value: String(Number(d.value)), applied: !!d.applied }));
   let imageBlob = null;
   let imageBusy = false;
   let previewUrl = null;
@@ -164,9 +194,9 @@ export async function render(el, params, ctx) {
   }
 
   const updatePreview = () => {
-    const price = Number(String(form.regularPrice.value).normalize('NFKC').replace(/[,\s]/g, ''));
-    const vol = Number(String(form.volume.value).normalize('NFKC').replace(/[,\s]/g, ''));
-    const qty = Number(String(form.quantity.value).normalize('NFKC').replace(/[,\s]/g, ''));
+    const price = num(form.regularPrice.value);
+    const vol = num(form.volume.value);
+    const qty = num(form.quantity.value);
     const okBase = Number.isInteger(price) && price > 0 && vol > 0 && Number.isInteger(qty) && qty > 0;
     if (!okBase) {
       preview.innerHTML = '<p class="muted">通常価格・容量・入数を入力すると単価を計算します。</p>';
@@ -175,65 +205,68 @@ export async function render(el, params, ctx) {
     const lines = [
       `<div class="pv-row"><span>通常価格 ${esc(formatYen(price))}</span><strong>${esc(formatUnitPrice(unitPrice(price, vol, qty)))}/${esc(unit)}</strong></div>`,
     ];
-    [1, 2].forEach((n) => {
-      const type = form[`coupon${n}Type`].value;
-      const raw = form[`coupon${n}Value`].value;
-      if (!type || raw.trim() === '') return;
-      const r = applyCoupon(price, type, Number(String(raw).normalize('NFKC')));
-      lines.push(
-        r.ok
-          ? `<div class="pv-row coupon"><span>クーポン${n === 1 ? '①' : '②'} 適用後 ${esc(formatYen(r.price))}</span><strong>${esc(formatUnitPrice(unitPrice(r.price, vol, qty)))}/${esc(unit)}</strong></div>`
-          : `<div class="pv-row error">クーポン${n === 1 ? '①' : '②'}: ${esc(r.error)}</div>`,
-      );
-    });
-    const c1 = { type: form.coupon1Type.value, value: Number(String(form.coupon1Value.value).normalize('NFKC')) };
-    const c2 = { type: form.coupon2Type.value, value: Number(String(form.coupon2Value.value).normalize('NFKC')) };
-    if (form.couponsStacked.checked && c1.type && c2.type && form.coupon1Value.value.trim() && form.coupon2Value.value.trim()) {
-      const r = applyStacked(price, c1, c2);
-      lines.push(
-        r.ok
-          ? `<div class="pv-row coupon stacked"><span>①②併用 ${esc(formatYen(r.afterFirst))} → <b>${esc(formatYen(r.price))}</b></span><strong>${esc(formatUnitPrice(unitPrice(r.price, vol, qty)))}/${esc(unit)}</strong></div>`
-          : `<div class="pv-row error">併用: ${esc(r.error)}</div>`,
-      );
+    const entered = discounts.filter((d) => String(d.value).trim() !== '').map((d) => ({ ...d, value: num(d.value) }));
+    if (entered.some((d) => d.applied)) {
+      const r = applyDiscounts(price, entered);
+      if (r.ok) {
+        const chain = r.steps.map((st) => `${formatDiscount(st.type, st.value)} ${formatYen(st.after)}`).join(' → ');
+        lines.push(
+          `<div class="pv-row coupon stacked"><span>${esc(formatYen(price))} → ${esc(chain)}</span></div>`,
+          `<div class="pv-row coupon"><span>割引後 <b>${esc(formatYen(r.price))}</b></span><strong>${esc(formatUnitPrice(unitPrice(r.price, vol, qty)))}/${esc(unit)}</strong></div>`,
+        );
+      } else {
+        lines.push(`<div class="pv-row error">割引: ${esc(r.error)}</div>`);
+      }
     }
     preview.innerHTML = `<div class="pv-title">計算結果（${esc(vol)}${esc(unit)} × ${esc(qty)} = ${esc(+(vol * qty).toFixed(3))}${esc(unit)}）</div>${lines.join('')}`;
   };
 
-  // 併用チェックはクーポンが2つ選ばれているときだけ有効。
-  // 新規記録では既定で併用ON、修正時は保存済みの設定を引き継ぐ。利用者が切り替えたらその選択を覚えておく。
-  let stackPref = src ? !!src.coupons_stacked : true;
-  form.couponsStacked.addEventListener('change', () => {
-    stackPref = form.couponsStacked.checked;
+  // 割引リストの編集（並び順 = 適用順）
+  const list = form.querySelector('.discount-list');
+  const addBtn = form.querySelector('[data-add-discount]');
+  const drawDiscounts = () => {
+    list.innerHTML = discounts.map((d, i) => discountRowHtml(d, i, discounts.length)).join('');
+    addBtn.hidden = discounts.length >= MAX_DISCOUNTS;
     updatePreview();
-  });
-  const syncStackBox = () => {
-    const both = !!(form.coupon1Type.value && form.coupon2Type.value);
-    const wasDisabled = form.couponsStacked.disabled;
-    form.couponsStacked.disabled = !both;
-    if (both && wasDisabled) form.couponsStacked.checked = stackPref;
-    if (!both) {
-      form.couponsStacked.checked = false;
-      form.querySelector('[data-error-for="couponsStacked"]').hidden = true;
-    }
   };
-  [1, 2].forEach((n) => {
-    form[`coupon${n}Type`].addEventListener('change', () => {
-      const type = form[`coupon${n}Type`].value;
-      const input = form[`coupon${n}Value`];
-      input.disabled = !type;
-      if (!type) {
-        input.value = '';
-        input.removeAttribute('aria-invalid');
-        form.querySelector(`[data-error-for="coupon${n}Value"]`).hidden = true;
-      }
-      form.querySelector(`[data-suffix="${n}"]`).textContent = type === 'yen' ? '円' : type === 'percent' ? '%' : '';
-      syncStackBox();
-      updatePreview();
-    });
+  list.addEventListener('input', (e) => {
+    const row = e.target.closest('.discount-row');
+    if (!row) return;
+    const d = discounts[Number(row.dataset.i)];
+    const f = e.target.dataset.f;
+    if (f === 'applied') d.applied = e.target.checked;
+    else if (f === 'value') d.value = e.target.value;
+    form.querySelector('[data-error-for="discounts"]').hidden = true;
+  });
+  list.addEventListener('change', (e) => {
+    const row = e.target.closest('.discount-row');
+    if (!row) return;
+    const d = discounts[Number(row.dataset.i)];
+    if (e.target.dataset.f === 'applied') d.applied = e.target.checked;
+    if (e.target.dataset.f === 'type') {
+      d.type = e.target.value;
+      drawDiscounts(); // 単位表示（円 / %）を更新
+    } else updatePreview();
+  });
+  list.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const i = Number(btn.closest('.discount-row').dataset.i);
+    const act = btn.dataset.act;
+    if (act === 'remove') discounts.splice(i, 1);
+    const j = act === 'up' ? i - 1 : act === 'down' ? i + 1 : -1;
+    if (j >= 0 && j < discounts.length) [discounts[i], discounts[j]] = [discounts[j], discounts[i]];
+    drawDiscounts();
+  });
+  addBtn.addEventListener('click', () => {
+    if (discounts.length >= MAX_DISCOUNTS) return;
+    discounts.push({ type: 'yen', value: '', applied: true });
+    drawDiscounts();
+    list.querySelector('.discount-row:last-child [data-f="value"]').focus();
   });
   form.addEventListener('input', updatePreview);
   clearErrorOnInput(form);
-  updatePreview();
+  drawDiscounts();
 
   // 画像選択 → 縮小（写真欄は入力画面の先頭）
   const fileInput = form.image;
@@ -295,8 +328,8 @@ export async function render(el, params, ctx) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (imageBusy) return toast('画像の処理が終わるまでお待ちください', 'warn');
-    const raw = Object.fromEntries(['regularPrice', 'volume', 'quantity', 'coupon1Type', 'coupon1Value', 'coupon2Type', 'coupon2Value', 'yearMonth', 'eventName'].map((k) => [k, form[k].value]));
-    raw.couponsStacked = form.couponsStacked.checked;
+    const raw = Object.fromEntries(['regularPrice', 'volume', 'quantity', 'yearMonth', 'eventName'].map((k) => [k, form[k].value]));
+    raw.discounts = discounts;
     const v = validateRecord(raw);
     showFieldErrors(form, v.errors);
     if (!v.ok) {

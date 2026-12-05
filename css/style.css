@@ -1,3 +1,5 @@
+[hidden] { display: none !important; }
+
 :root {
   --bg: #f4f6f5;
   --surface: #ffffff;
@@ -264,3 +266,57 @@ fieldset.coupon select { flex: 0 0 112px; }
 .pv-row.stacked b { font-weight: 700; }
 .rec-edit { margin-top: 8px; width: 100%; }
 .btn-row .btn.block { flex: 1 1 100%; }
+
+/* 割引リスト（並び順 = 適用順） */
+fieldset.discounts { border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px 10px; margin: 0 0 12px; }
+fieldset.discounts legend { font-size: 14px; font-weight: 600; padding: 0 4px; }
+fieldset.discounts > p { margin: 0 0 8px; font-weight: 400; }
+.discount-list { list-style: none; margin: 0 0 8px; padding: 0; }
+.discount-row {
+  display: grid; grid-template-columns: 22px auto 96px 1fr; gap: 6px 8px;
+  align-items: center; padding: 8px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
+}
+.d-order {
+  display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%;
+  background: var(--primary); color: var(--primary-ink); font-size: 12px; font-weight: 700;
+}
+.d-apply { display: flex !important; align-items: center; gap: 4px; margin: 0 !important; font-size: 13px; white-space: nowrap; }
+.d-apply input { width: 22px; height: 22px; margin: 0; }
+.discount-row select, .discount-row input[type=text] { margin-top: 0; min-width: 0; padding-left: 8px; padding-right: 8px; }
+.discount-row select { padding-right: 24px; }
+.discount-row .suffix { display: none; }
+.d-btns { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 6px; }
+.btn.icon.danger { color: var(--danger); border-color: var(--border); }
+.discount-row:has(input[data-f="applied"]:not(:checked)) { opacity: .6; }
+.unapplied { font-size: 12px; color: var(--muted); padding-top: 2px; }
+.links-field { border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px 10px; margin: 0 0 14px; }
+.links-field legend { font-size: 14px; font-weight: 600; padding: 0 4px; }
+.links-field > p { margin: 0 0 6px; font-weight: 400; }
+
+/* 取扱チェックリスト */
+.checklist { display: grid; grid-template-columns: 1fr; gap: 6px; }
+@media (min-width: 600px) { .checklist { grid-template-columns: 1fr 1fr; } }
+.form .check-item, .check-item {
+  display: flex; align-items: center; gap: 10px; min-height: var(--tap); margin: 0; padding: 6px 10px;
+  border: 1px solid var(--border); border-radius: 10px; font-weight: 400; cursor: pointer;
+}
+.check-item input { width: 22px; height: 22px; flex: 0 0 auto; margin: 0; }
+.check-item small { display: block; color: var(--muted); font-size: 11px; }
+.check-item:has(input:checked) { border-color: var(--primary); background: var(--accent-bg); }
+.links-form h2 { font-size: 16px; }
+
+/* 店舗詳細の取扱商品 */
+.store-products { display: grid; gap: 8px; }
+.store-products > li { margin: 0; }
+.store-product {
+  display: flex; gap: 12px; align-items: center; padding: 8px; min-height: 72px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); color: var(--text); text-decoration: none;
+}
+.sp-thumb { width: 64px; height: 64px; flex: 0 0 64px; border-radius: 8px; object-fit: cover; background: var(--accent-bg); }
+.sp-thumb.none { display: flex; align-items: center; justify-content: center; font-size: 28px; }
+.sp-body { display: flex; flex-direction: column; min-width: 0; }
+.sp-name { font-weight: 700; word-break: break-word; }
+.sp-price { font-weight: 700; }
+.sp-price small { color: var(--muted); font-weight: 400; font-size: 12px; }
+.store-head h3 a { color: inherit; }
+.store-row .item-title { color: var(--text); text-decoration: none; font-weight: 600; }

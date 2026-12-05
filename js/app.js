@@ -7,11 +7,13 @@ import * as productFormView from './views/productForm.js';
 import * as productDetailView from './views/productDetail.js';
 import * as recordFormView from './views/recordForm.js';
 import * as storesView from './views/stores.js';
+import * as storeDetailView from './views/storeDetail.js';
 
 const routes = [
   { pattern: /^\/login$/, view: loginView, public: true },
   { pattern: /^\/?$/, view: productListView },
   { pattern: /^\/stores$/, view: storesView },
+  { pattern: /^\/stores\/([^/]+)$/, view: storeDetailView, keys: ['id'] },
   { pattern: /^\/products\/new$/, view: productFormView },
   { pattern: /^\/products\/([^/]+)\/edit$/, view: productFormView, keys: ['id'] },
   { pattern: /^\/products\/([^/]+)\/record$/, view: recordFormView, keys: ['id'] },

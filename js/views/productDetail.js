@@ -13,16 +13,12 @@ function recordBlock(rec, label, unit, urls, editHref) {
   }
   const d = describeRecord(rec);
   const per = `/${esc(unit)}`;
-  const mainLines = d.coupons.length
-    ? d.coupons
-        .map(
-          (c) => `<div class="price-line">
-            <span class="pl-label">${esc(c.label)}</span>
-            <span class="pl-unit">${esc(formatUnitPrice(c.unit))}<small>${per}</small></span>
-            <span class="pl-sub">適用後 ${esc(formatYen(c.price))}</span>
-          </div>`,
-        )
-        .join('')
+  const mainLines = d.final
+    ? `<div class="price-line">
+         <span class="pl-label">割引後（${esc(d.final.labels.join(' → '))}）</span>
+         <span class="pl-unit">${esc(formatUnitPrice(d.final.unit))}<small>${per}</small></span>
+         <span class="pl-sub">${esc(formatYen(d.final.price))}</span>
+       </div>`
     : `<div class="price-line">
          <span class="pl-label">通常価格</span>
          <span class="pl-unit">${esc(formatUnitPrice(d.regular.unit))}<small>${per}</small></span>
@@ -37,6 +33,7 @@ function recordBlock(rec, label, unit, urls, editHref) {
       <div class="rec-head">${label}<span class="ym">${esc(fmtYm(rec.year_month))}</span></div>
       ${rec.event_name ? `<div class="event">${esc(rec.event_name)}</div>` : ''}
       ${mainLines}
+      ${d.unapplied.length ? `<div class="unapplied">未適用の割引: ${esc(d.unapplied.join('、'))}</div>` : ''}
       <div class="regular">通常 ${esc(formatYen(rec.regular_price))}（${esc(Number(rec.volume))}${esc(unit)}×${esc(rec.quantity)}）<br>単価 ${esc(formatUnitPrice(d.regular.unit))}${per}</div>
       ${img}
       ${editHref ? `<a class="btn small rec-edit" href="${editHref}">${label}を修正</a>` : ''}
@@ -47,9 +44,14 @@ export async function render(el, params, ctx) {
   setTitle('商品詳細');
   setBack('#/');
   loading(el);
-  let product, stores, records, urls;
+  let product, allStores, linkedIds, records, urls;
   try {
-    [product, stores, records] = await Promise.all([api.getProduct(params.id), api.listStores(), api.listRecords(params.id)]);
+    [product, allStores, linkedIds, records] = await Promise.all([
+      api.getProduct(params.id),
+      api.listStores(),
+      api.getProductStoreIds(params.id),
+      api.listRecords(params.id),
+    ]);
     if (product) urls = await api.signedUrls(records.map((r) => r.image_path));
   } catch (e) {
     return errorView(el, e, () => render(el, params, ctx));
@@ -60,6 +62,9 @@ export async function render(el, params, ctx) {
     return;
   }
   setTitle(product.name);
+  // 取扱のある店舗だけを、店舗管理の固定順で表示する
+  const linked = new Set(linkedIds);
+  const stores = allStores.filter((s) => linked.has(s.id));
 
   const byStore = new Map();
   records.forEach((r) => {
@@ -71,7 +76,7 @@ export async function render(el, params, ctx) {
     .map((s) => {
       const recs = byStore.get(s.id) || {};
       const base = `#/products/${esc(product.id)}/record?store=${esc(s.id)}`;
-      const head = `<header class="store-head"><h3>${esc(s.name)}</h3><span class="badge ${esc(s.kind)}">${kindLabel(s.kind)}</span></header>`;
+      const head = `<header class="store-head"><h3><a href="#/stores/${esc(s.id)}">${esc(s.name)}</a></h3><span class="badge ${esc(s.kind)}">${kindLabel(s.kind)}</span></header>`;
       if (!recs.latest) {
         return `<section class="card store-card" data-store="${esc(s.id)}">${head}
           <p class="unregistered">未登録</p>
@@ -93,8 +98,17 @@ export async function render(el, params, ctx) {
   el.innerHTML = `
     <section class="card product-head">
       <h2>${esc(product.name)}</h2>
-      <p class="muted">比較単位: <strong>${esc(product.unit)}</strong>（単価は 1${esc(product.unit)} あたりの税込価格。クーポンがある場合はクーポン適用後の単価を表示）</p>
-      <a class="btn small" href="#/products/${esc(product.id)}/edit">商品を編集</a>
+      <p class="muted">比較単位: <strong>${esc(product.unit)}</strong>（単価は 1${esc(product.unit)} あたりの税込価格。割引がある場合は割引後の単価を表示）</p>
+      <div class="btn-row">
+        <a class="btn small" href="#/products/${esc(product.id)}/edit">商品を編集</a>
+        <a class="btn small" href="#/products/${esc(product.id)}/edit?focus=stores">取扱店舗を編集</a>
+      </div>
     </section>
-    ${stores.length ? storeCards : '<div class="card"><p>店舗が登録されていません。</p><a class="btn primary" href="#/stores">店舗管理へ</a></div>'}`;
+    ${
+      stores.length
+        ? storeCards
+        : `<div class="card"><p>取扱店舗が登録されていません。「取扱店舗を編集」から、この商品を売っているお店を選んでください。</p>${
+            allStores.length ? '' : '<a class="btn primary" href="#/stores">店舗管理へ</a>'
+          }</div>`
+    }`;
 }

@@ -9,7 +9,7 @@ export class ConflictError extends Error {
 let tick = 0;
 const now = () => new Date(Date.UTC(2026, 11, 1) + ++tick).toISOString();
 const uid = () => crypto.randomUUID();
-const db = { stores: [], products: [], records: [], storage: new Map(), removed: [] };
+const db = { stores: [], products: [], records: [], links: [], storage: new Map(), removed: [] };
 let session = null;
 const listeners = [];
 window.__mock = {
@@ -59,11 +59,16 @@ export async function storeUsage(storeId) {
 export async function deleteStore(id) {
   const { imagePaths } = await storeUsage(id);
   db.records = db.records.filter((r) => r.store_id !== id);
+  db.links = db.links.filter((l) => l.store_id !== id);
   db.stores = db.stores.filter((s) => s.id !== id);
   return { imageCleanupFailed: !removeImages(imagePaths) };
 }
 export async function listProducts() {
-  return clone(db.products).sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({ ...p, price_records: clone(db.records.filter((r) => r.product_id === p.id)) }));
+  return clone(db.products).sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({
+    ...p,
+    price_records: clone(db.records.filter((r) => r.product_id === p.id)),
+    storeIds: db.links.filter((l) => l.product_id === p.id).map((l) => l.store_id),
+  }));
 }
 export async function getProduct(id) { const p = db.products.find((x) => x.id === id); return p ? clone(p) : null; }
 export async function createProduct({ name, unit }) { const p = { id: uid(), name, unit, updated_at: now() }; db.products.push(p); return clone(p); }
@@ -77,7 +82,24 @@ export async function productRecordCount(id) { return db.records.filter((r) => r
 export async function deleteProduct(id) {
   const paths = db.records.filter((r) => r.product_id === id).map((r) => r.image_path).filter(Boolean);
   db.records = db.records.filter((r) => r.product_id !== id);
+  db.links = db.links.filter((l) => l.product_id !== id);
   db.products = db.products.filter((p) => p.id !== id);
+  return { imageCleanupFailed: !removeImages(paths) };
+}
+const hasLink = (pid, sid) => db.links.some((l) => l.product_id === pid && l.store_id === sid);
+export async function getProductStoreIds(productId) { return db.links.filter((l) => l.product_id === productId).map((l) => l.store_id); }
+export async function getStoreProductIds(storeId) { return db.links.filter((l) => l.store_id === storeId).map((l) => l.product_id); }
+export async function countLinkedRecords(pairs) {
+  return pairs.reduce((n, x) => n + db.records.filter((r) => r.product_id === x.productId && r.store_id === x.storeId).length, 0);
+}
+export async function updateLinks({ add = [], remove = [] }) {
+  add.forEach((x) => { if (!hasLink(x.productId, x.storeId)) db.links.push({ product_id: x.productId, store_id: x.storeId }); });
+  const paths = [];
+  remove.forEach((x) => {
+    db.records.filter((r) => r.product_id === x.productId && r.store_id === x.storeId && r.image_path).forEach((r) => paths.push(r.image_path));
+    db.records = db.records.filter((r) => !(r.product_id === x.productId && r.store_id === x.storeId));
+    db.links = db.links.filter((l) => !(l.product_id === x.productId && l.store_id === x.storeId));
+  });
   return { imageCleanupFailed: !removeImages(paths) };
 }
 export async function listRecords(productId) { return clone(db.records.filter((r) => r.product_id === productId)); }
@@ -92,6 +114,7 @@ export async function recordNewPrice({ productId, storeId, expectedLatestUpdated
     if (imagePath) removeImages([imagePath]);
     throw new ConflictError();
   }
+  if (!hasLink(productId, storeId)) db.links.push({ product_id: productId, store_id: storeId });
   const prev = db.records.find((r) => r.product_id === productId && r.store_id === storeId && r.slot === 'previous');
   if (prev) db.records = db.records.filter((r) => r !== prev);
   if (latest) { latest.slot = 'previous'; latest.updated_at = now(); }

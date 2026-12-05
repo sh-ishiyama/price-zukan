@@ -15,4 +15,13 @@ cat "$ROOT/tests/db/stubs.sql" | $RUN "${PSQL[@]}"
 cat "$ROOT/supabase/schema.sql" | $RUN "${PSQL[@]}"
 cat "$ROOT/supabase/schema.sql" | $RUN "${PSQL[@]}"   # 再実行しても壊れないこと
 cat "$ROOT/tests/db/test.sql" | $RUN "${PSQL[@]}"
+
+# v2 → 現行スキーマへの移行（別データベースで検証）
+$RUN psql -h "$WORK" -p 54329 -U postgres -d postgres -q -c "create database migr" >/dev/null
+PSQL2=(psql -h "$WORK" -p 54329 -U postgres -d migr -v ON_ERROR_STOP=1 -q)
+sed -e '/^create role/d' "$ROOT/tests/db/stubs.sql" | $RUN "${PSQL2[@]}"
+cat "$ROOT/tests/db/schema_v2.sql" "$ROOT/tests/db/migrate_v2.sql" | $RUN "${PSQL2[@]}"
+cat "$ROOT/supabase/schema.sql" | $RUN "${PSQL2[@]}"
+cat "$ROOT/supabase/schema.sql" | $RUN "${PSQL2[@]}"   # 移行後に再実行しても壊れないこと
+cat "$ROOT/tests/db/migrate_check.sql" | $RUN "${PSQL2[@]}"
 echo "DB tests passed"

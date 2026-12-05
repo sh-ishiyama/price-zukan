@@ -52,12 +52,20 @@ const makeImage = (w, h, color) => page.evaluate(([w, h, color]) => {
 }, [w, h, color]).then((b64) => ({ name: `${color}.png`, mimeType: 'image/png', buffer: Buffer.from(b64, 'base64') }));
 const mock = (fn, arg) => page.evaluate(fn, arg);
 const storeCard = (name) => page.locator('.store-card', { has: page.locator('h3', { hasText: name }) });
-async function fillRecord({ price, volume, quantity, c1, c2, event, image }) {
+async function addDiscount(type, value, applied = true) {
+  await page.click('[data-add-discount]');
+  const row = page.locator('.discount-row').last();
+  assert.equal(await row.locator('[data-f=value]').inputValue(), '', '追加した割引欄は空欄（0が入らない）');
+  await row.locator('[data-f=type]').selectOption(type);
+  const r = page.locator('.discount-row').last(); // 種類変更で行が描き直される
+  await r.locator('[data-f=value]').fill(String(value));
+  await r.locator('[data-f=applied]').setChecked(applied);
+}
+async function fillRecord({ price, volume, quantity, discounts, event, image }) {
   if (price !== undefined) await page.fill('[name=regularPrice]', String(price));
   if (volume !== undefined) await page.fill('[name=volume]', String(volume));
   if (quantity !== undefined) await page.fill('[name=quantity]', String(quantity));
-  if (c1) { await page.selectOption('[name=coupon1Type]', c1[0]); await page.fill('[name=coupon1Value]', String(c1[1])); }
-  if (c2) { await page.selectOption('[name=coupon2Type]', c2[0]); await page.fill('[name=coupon2Value]', String(c2[1])); }
+  for (const d of discounts || []) await addDiscount(...d);
   if (event) await page.fill('[name=eventName]', event);
   if (image) {
     await page.setInputFiles('[name=image]', image);
@@ -65,6 +73,8 @@ async function fillRecord({ price, volume, quantity, c1, c2, event, image }) {
   }
 }
 const save = async () => { await page.click('button[type=submit]'); };
+const storeIdOf = (name) => mock((n) => window.__mock.db.stores.find((s) => s.name === n).id, name);
+const cardNames = () => page.locator('.store-card h3').allTextContents();
 
 let productId;
 try {
@@ -95,7 +105,7 @@ try {
       await page.waitForSelector(`.store-row:has-text("${n}")`);
     }
     await page.locator('.store-row', { hasText: '通販C' }).locator('[data-move="-1"]').click();
-    await page.waitForFunction(() => [...document.querySelectorAll('.store-row .item-title')].map((e) => e.textContent).join() === 'ドラッグA,通販C,スーパーB');
+    await page.waitForFunction(() => [...document.querySelectorAll('.store-row .item-title')].map((e) => e.textContent.replace(/\s*›$/, '')).join() === 'ドラッグA,通販C,スーパーB');
     await page.locator('.store-row', { hasText: 'スーパーB' }).locator('[data-edit]').click();
     await page.fill('.edit-store [name=name]', 'スーパーB 本店');
     await page.click('.edit-store button[type=submit]');
@@ -103,45 +113,47 @@ try {
     await noHScroll();
     await shot('02-stores');
   });
-  await step('商品登録（必須チェック含む）', async () => {
+  await step('商品登録（必須チェック・取扱店舗の選択）', async () => {
     await page.goto(base + '/#/products/new');
+    await page.waitForSelector('.links-field');
     await page.click('button[type=submit]');
     assert.match(await page.textContent('[data-error-for=name]'), /商品名/);
     await page.fill('[name=name]', 'ボディソープ 詰め替え');
     await page.selectOption('[name=unitPreset]', 'mL');
+    for (const n of ['ドラッグA', '通販C']) await page.locator('.check-item', { hasText: n }).locator('input').check();
+    await shot('02b-product-form');
     await page.click('button[type=submit]');
     await page.waitForURL(/#\/products\/[^/]+$/);
     productId = page.url().split('/').pop();
     await page.waitForSelector('.store-card');
-    const names = await page.locator('.store-card h3').allTextContents();
-    assert.deepEqual(names, ['ドラッグA', '通販C', 'スーパーB 本店'], 'store order');
-    assert.equal(await page.locator('.unregistered').count(), 3);
+    assert.deepEqual(await cardNames(), ['ドラッグA', '通販C'], '取扱店舗だけを固定順で表示');
+    assert.equal(await page.locator('.unregistered').count(), 2);
   });
   await step('価格登録: 入力検証', async () => {
     await storeCard('ドラッグA').locator('text=新しい価格を記録').click();
     await page.waitForSelector('.record-form');
     assert.equal(await page.inputValue('[name=yearMonth]'), new Date().toISOString().slice(0, 7), '当月が初期値');
+    assert.equal(await page.locator('.discount-row').count(), 0, '新規記録の割引は空');
     await page.fill('[name=volume]', '0');
     await save();
     assert.match(await page.textContent('[data-error-for=regularPrice]'), /通常価格/);
     assert.match(await page.textContent('[data-error-for=volume]'), /0より大きい/);
-    await fillRecord({ price: 1980, volume: 400, quantity: 3, c1: ['yen', 1980] });
+    await fillRecord({ price: 1980, volume: 400, quantity: 3, discounts: [['yen', 1980]] });
     await save();
-    assert.match(await page.textContent('[data-error-for=coupon1Value]'), /0円以下/);
+    assert.match(await page.textContent('[data-error-for=discounts]'), /0円以下/);
+    await page.locator('.discount-row [data-act=remove]').click();
+    assert.equal(await page.locator('.discount-row').count(), 0);
   });
-  await step('価格登録1件目（クーポン2種・画像）', async () => {
-    await fillRecord({ c1: ['percent', 15], c2: ['yen', 500], event: '5のつく日', image: await makeImage(3000, 2000, 'red') });
-    assert.equal(await page.isChecked('[name=couponsStacked]'), true, '新規記録はクーポン2つで併用が既定ON');
-    assert.match(await page.textContent('.preview'), /①②併用 ¥1,683 → ¥1,183/);
-    await page.uncheck('[name=couponsStacked]'); // このテストでは個別表示を確認する
-    await page.selectOption('[name=coupon2Type]', 'percent');
-    await page.selectOption('[name=coupon2Type]', 'yen');
-    assert.equal(await page.isChecked('[name=couponsStacked]'), false, '利用者が外した選択は種別を変えても維持');
-    assert.ok(!/併用/.test(await page.textContent('.preview')));
+  await step('価格登録1件目（割引を並べ替えて適用順を決める・未適用の割引・画像）', async () => {
+    await fillRecord({ discounts: [['yen', 500], ['percent', 15], ['yen', 100, false]], event: '5のつく日', image: await makeImage(3000, 2000, 'red') });
+    assert.match(await page.textContent('.preview'), /¥1,980 → 500円引き ¥1,480 → 15%引き ¥1,258/);
+    await page.locator('.discount-row').nth(1).locator('[data-act=up]').click(); // ％引きを先に
+    const types = await page.locator('.discount-row [data-f=type]').evaluateAll((els) => els.map((e) => e.value));
+    assert.deepEqual(types, ['percent', 'yen', 'yen']);
     const pv = await page.textContent('.preview');
-    assert.match(pv, /¥1,683/);
-    assert.match(pv, /1\.4円\/mL/);
-    assert.match(pv, /¥1,480/);
+    assert.match(pv, /¥1,980 → 15%引き ¥1,683 → 500円引き ¥1,183/);
+    assert.match(pv, /割引後 ¥1,183\s*0\.986円\/mL/);
+    assert.ok(!/100円引き/.test(pv), '未適用は計算に入らない');
     assert.match(await page.textContent('.image-status'), /1280×853px/);
     await noHScroll();
     await shot('03-record-form');
@@ -149,10 +161,10 @@ try {
     await page.waitForSelector('.store-card');
     const card = storeCard('ドラッグA');
     const txt = await card.textContent();
-    assert.match(txt, /クーポン① 15%引き/);
-    assert.match(txt, /1\.4円/);
-    assert.match(txt, /クーポン② 500円引き/);
-    assert.match(txt, /1\.23円/);
+    assert.match(txt, /割引後（15%引き → 500円引き）/);
+    assert.match(txt, /0\.986円/);
+    assert.match(txt, /¥1,183/);
+    assert.match(txt, /未適用の割引: 100円引き/);
     assert.match(txt, /通常 ¥1,980（400mL×3）/);
     assert.match(txt, /1\.65円/);
     assert.match(txt, /前回記録なし/);
@@ -161,11 +173,14 @@ try {
     const img = await mock(() => [...window.__mock.db.storage.values()][0]);
     assert.equal(img.type, 'image/jpeg');
   });
-  await step('写真を先に選び、あとから店舗を切り替えても写真は残る／別店舗は独立', async () => {
-    await storeCard('スーパーB 本店').locator('text=新しい価格を記録').click();
+  await step('写真を先に選び、あとから店舗を切り替えても写真は残る／取扱外の店舗は出さない', async () => {
+    const superB = await storeIdOf('スーパーB 本店');
+    await page.goto(`${base}/#/products/${productId}/record?mode=new&store=${superB}`);
     await page.waitForSelector('.record-form');
     const firstField = await page.evaluate(() => document.querySelector('.record-form [name]').name);
     assert.equal(firstField, 'image', '写真欄が先頭');
+    const groups = await page.locator('[name=store] optgroup').evaluateAll((els) => els.map((g) => g.label + ':' + [...g.children].map((o) => o.textContent).join('/')));
+    assert.deepEqual(groups, ['取扱店舗:ドラッグA（実店舗）/通販C（ECサイト）', 'その他の店舗（保存すると取扱店舗に追加）:スーパーB 本店（実店舗）']);
     const box = await page.locator('.photo-picker').boundingBox();
     assert.ok(box.height >= 160 && box.width >= 300, 'photo picker is large: ' + JSON.stringify(box));
     await fillRecord({ image: await makeImage(1000, 1000, 'orange') });
@@ -180,7 +195,7 @@ try {
     const txt = await storeCard('通販C').textContent();
     assert.match(txt, /通常価格\s*1\.5円/);
     assert.equal(await storeCard('通販C').locator('.rec.latest img').count(), 1);
-    assert.equal(await storeCard('スーパーB 本店').locator('.unregistered').count(), 1);
+    assert.deepEqual(await cardNames(), ['ドラッグA', '通販C']);
     assert.match(await storeCard('ドラッグA').textContent(), /¥1,980/);
   });
   let img1, img2;
@@ -196,6 +211,7 @@ try {
     const card = storeCard('ドラッグA');
     assert.match(await card.locator('.rec.latest').textContent(), /¥2,100/);
     assert.match(await card.locator('.rec.previous').textContent(), /¥1,980/);
+    assert.match(await card.locator('.rec.previous').textContent(), /割引後（15%引き → 500円引き）/);
     assert.equal(await card.locator('img').count(), 2);
     await shot('04-detail-compare');
   });
@@ -207,7 +223,6 @@ try {
     await save();
     await page.waitForSelector('.store-card');
     const state = await mock(([pid, img1, img2]) => ({
-      count: window.__mock.db.records.filter((r) => r.product_id === pid).length,
       prices: window.__mock.db.records.filter((r) => r.product_id === pid).map((r) => `${r.regular_price}:${r.slot}`).sort(),
       img1Exists: window.__mock.db.storage.has(img1),
       img2Exists: window.__mock.db.storage.has(img2),
@@ -224,12 +239,12 @@ try {
     assert.equal(await page.inputValue('[name=regularPrice]'), '2200');
     assert.equal(await page.isDisabled('[name=store]'), true);
     await page.fill('[name=regularPrice]', '2150');
-    await fillRecord({ c1: ['percent', 10], image: await makeImage(600, 600, 'green') });
+    await fillRecord({ discounts: [['percent', 10]], image: await makeImage(600, 600, 'green') });
     await save();
     await page.waitForSelector('.store-card');
     const card = storeCard('ドラッグA');
-    assert.match(await card.locator('.rec.latest').textContent(), /¥2,150/);
-    assert.match(await card.locator('.rec.latest').textContent(), /適用後 ¥1,935/);
+    assert.match(await card.locator('.rec.latest').textContent(), /割引後（10%引き）[\s\S]*¥1,935/);
+    assert.match(await card.locator('.rec.latest').textContent(), /通常 ¥2,150/);
     assert.match(await card.locator('.rec.previous').textContent(), /¥2,100/);
     assert.equal(await mock((img2) => window.__mock.db.storage.has(img2), img2), true, 'previous image intact');
   });
@@ -243,37 +258,38 @@ try {
     await save();
     await page.waitForSelector('.store-card');
     const card = storeCard('ドラッグA');
-    assert.match(await card.locator('.rec.previous').textContent(), /¥2,090[\s\S]*/);
+    assert.match(await card.locator('.rec.previous').textContent(), /¥2,090/);
     assert.match(await card.locator('.rec.previous').textContent(), /修正テスト/);
     assert.match(await card.locator('.rec.latest').textContent(), /¥2,150/);
     assert.equal(await card.locator('.rec.previous img').count(), 1, 'previous image kept');
   });
-  await step('クーポン併用（10%引き→100円引き）', async () => {
+  await step('割引の適用順（円引き→％引き と ％引き→円引き）', async () => {
     await storeCard('通販C').locator('text=最新を修正').click();
     await page.waitForSelector('.record-form');
-    assert.equal(await page.isDisabled('[name=couponsStacked]'), true, 'クーポン2つまで併用不可');
-    await fillRecord({ c1: ['percent', 10] });
-    assert.equal(await page.isDisabled('[name=couponsStacked]'), true);
-    await fillRecord({ c2: ['yen', 100] });
-    await page.check('[name=couponsStacked]');
-    await page.fill('[name=coupon2Value]', '100'); // プレビュー更新
+    await fillRecord({ discounts: [['yen', 100], ['percent', 10]] });
+    assert.match(await page.textContent('.preview'), /¥1,800 → 100円引き ¥1,700 → 10%引き ¥1,530/);
+    await page.locator('.discount-row').first().locator('[data-act=down]').click();
     const pv = await page.textContent('.preview');
-    assert.match(pv, /①②併用 ¥1,620 → ¥1,520/);
+    assert.match(pv, /¥1,800 → 10%引き ¥1,620 → 100円引き ¥1,520/);
     assert.match(pv, /1\.27円\/mL/);
-    await shot('03c-stacked');
+    await page.locator('.discount-row').nth(1).locator('[data-f=applied]').uncheck();
+    assert.match(await page.textContent('.preview'), /割引後 ¥1,620/);
+    await page.locator('.discount-row').nth(1).locator('[data-f=applied]').check();
+    await noHScroll();
+    await shot('03c-discount-order');
     await save();
     await page.waitForSelector('.store-card');
     const txt = await storeCard('通販C').locator('.rec.latest').textContent();
-    assert.match(txt, /クーポン併用 10%引き＋100円引き/);
-    assert.match(txt, /適用後 ¥1,520/);
-    assert.ok(!/クーポン①/.test(txt), '併用時は個別の行を出さない');
-    // 併用後0円以下はエラー
+    assert.match(txt, /割引後（10%引き → 100円引き）/);
+    assert.match(txt, /¥1,520/);
+    // 編集画面に順序と適用状態を復元、0円以下はエラー
     await storeCard('通販C').locator('text=最新を修正').click();
     await page.waitForSelector('.record-form');
-    assert.equal(await page.isChecked('[name=couponsStacked]'), true, '併用フラグを編集画面に復元');
-    await page.fill('[name=coupon2Value]', '1700');
+    const rows = await page.locator('.discount-row').evaluateAll((els) => els.map((r) => `${r.querySelector('[data-f=type]').value}:${r.querySelector('[data-f=value]').value}:${r.querySelector('[data-f=applied]').checked}`));
+    assert.deepEqual(rows, ['percent:10:true', 'yen:100:true']);
+    await page.locator('.discount-row').nth(1).locator('[data-f=value]').fill('1700');
     await save();
-    assert.match(await page.textContent('[data-error-for=couponsStacked]'), /併用後の価格が0円以下/);
+    assert.match(await page.textContent('[data-error-for=discounts]'), /割引後の価格が0円以下/);
     await page.goto(`${base}/#/products/${productId}`);
     await page.waitForSelector('.store-card');
   });
@@ -316,16 +332,18 @@ try {
     await page.selectOption('[name=unitPreset]', '__custom');
     await page.fill('[name=unit]', 'ロール');
     await page.click('button[type=submit]');
-    await page.waitForSelector('.store-card');
+    await page.waitForSelector('.product-head');
     assert.match(await page.textContent('.product-head'), /ロール/);
+    assert.equal(await page.locator('.store-card').count(), 0);
+    assert.match(await page.textContent('#app'), /取扱店舗が登録されていません/);
     await page.goto(`${base}/#/`);
     await page.waitForSelector('.product-grid a');
     assert.equal(await page.locator('.product-grid a').count(), 2);
     await page.fill('.search', 'ぼでぃ');
     assert.equal(await page.locator('.product-grid a').count(), 1);
     const cardTxt = await page.textContent('.product-grid');
-    assert.match(cardTxt, /ドラッグA\s*クーポン¥1,937\s*1\.61円\/mL/);
-    assert.match(cardTxt, /通販C\s*クーポン¥1,520\s*1\.27円\/mL/);
+    assert.match(cardTxt, /ドラッグA\s*割引後¥1,937\s*1\.61円\/mL/);
+    assert.match(cardTxt, /通販C\s*割引後¥1,520\s*1\.27円\/mL/);
     assert.ok(cardTxt.indexOf('ドラッグA') < cardTxt.indexOf('通販C'), '店舗の固定順');
     assert.ok(!/スーパーB/.test(cardTxt), '未登録店舗は出さない');
     assert.equal(await page.locator('.product-card img.pc-thumb').count(), 1, 'thumbnail');
@@ -337,6 +355,43 @@ try {
     assert.match(await page.textContent('.product-grid'), /該当する商品がありません/);
     await page.fill('.search', '');
   });
+  await step('店舗詳細: 取扱商品の一覧と、店舗側からの取扱登録', async () => {
+    await page.goto(`${base}/#/stores`);
+    await page.locator('.store-row', { hasText: 'ドラッグA' }).locator('.item-title').click();
+    await page.waitForSelector('.store-products');
+    assert.match(await page.textContent('.store-products'), /ボディソープ 詰め替え\s*割引後¥1,937/);
+    assert.equal(await page.locator('.store-product').count(), 1);
+    await shot('07-store-detail');
+    await page.goto(`${base}/#/stores`);
+    await page.locator('.store-row', { hasText: 'スーパーB 本店' }).locator('.item-title').click();
+    await page.waitForSelector('text=取扱商品がまだありません');
+    await page.click('text=取扱商品を編集');
+    await page.waitForSelector('.links-form');
+    await page.locator('.check-item', { hasText: 'トイレットペーパー' }).locator('input').check();
+    await shot('07b-store-links');
+    await page.click('.links-form button[type=submit]');
+    await page.waitForSelector('.store-product');
+    assert.match(await page.textContent('.store-products'), /トイレットペーパー\s*価格未登録/);
+    await page.click('.store-product');
+    await page.waitForSelector('.store-card');
+    assert.deepEqual(await cardNames(), ['スーパーB 本店']);
+  });
+  await step('商品から取扱店舗を外す: 確認ダイアログ・その店舗の記録と画像も削除', async () => {
+    const cImgs = await mock(() => { const c = window.__mock.db.stores.find((s) => s.name === '通販C'); return window.__mock.db.records.filter((r) => r.store_id === c.id).map((r) => r.image_path); });
+    assert.equal(cImgs.length, 1);
+    await page.goto(`${base}/#/products/${productId}`);
+    await page.click('text=取扱店舗を編集');
+    await page.waitForSelector('.links-field');
+    await page.locator('.check-item', { hasText: '通販C' }).locator('input').uncheck();
+    dialogs.length = 0;
+    await save();
+    await page.waitForURL(new RegExp(`#/products/${productId}$`));
+    await page.waitForSelector('.store-card');
+    assert.match(dialogs[0], /「通販C」の価格記録 1 件/);
+    assert.deepEqual(await cardNames(), ['ドラッグA']);
+    const left = await mock((p) => ({ recs: window.__mock.db.records.filter((r) => r.store_id === window.__mock.db.stores.find((s) => s.name === '通販C').id).length, img: window.__mock.db.storage.has(p) }), cImgs[0]);
+    assert.deepEqual(left, { recs: 0, img: false });
+  });
   await step('記録のある店舗の削除: 確認ダイアログ・記録と画像も削除', async () => {
     await page.goto(`${base}/#/stores`);
     await page.waitForSelector('.store-row');
@@ -345,9 +400,10 @@ try {
     await page.locator('.store-row', { hasText: 'ドラッグA' }).locator('[data-delete]').click();
     await page.waitForFunction(() => !document.body.textContent.includes('ドラッグA'));
     assert.match(dialogs[0], /価格記録が 2 件（画像 1 枚）/);
-    const left = await mock((paths) => ({ recs: window.__mock.db.records.length, imgs: paths.filter((p) => window.__mock.db.storage.has(p)).length }), paths);
-    assert.equal(left.recs, 1);
+    const left = await mock((paths) => ({ recs: window.__mock.db.records.length, imgs: paths.filter((p) => window.__mock.db.storage.has(p)).length, links: window.__mock.db.links.length }), paths);
+    assert.equal(left.recs, 0);
     assert.equal(left.imgs, 0);
+    assert.equal(left.links, 1, 'スーパーB×トイレットペーパーだけ残る');
   });
   await step('ログアウト', async () => {
     dialogs.length = 0;

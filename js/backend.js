@@ -135,11 +135,17 @@ export async function deleteStore(id) {
 // ---------------------------------------------------------------------
 // 商品
 // ---------------------------------------------------------------------
-const LIST_RECORD_COLUMNS = 'store_id, slot, regular_price, volume, quantity, coupon1_type, coupon1_value, coupon2_type, coupon2_value, coupons_stacked, image_path, updated_at';
+const LIST_RECORD_COLUMNS = 'store_id, slot, regular_price, volume, quantity, discounts, image_path, updated_at';
 
-/** 商品一覧。各商品に価格記録（一覧表示に必要な列だけ）を price_records として含める */
+/**
+ * 商品一覧。各商品に、価格記録（一覧表示に必要な列だけ）を price_records、
+ * 取扱店舗を storeIds として含める。
+ */
 export async function listProducts() {
-  return run(sb().from('products').select(`id, name, unit, updated_at, price_records(${LIST_RECORD_COLUMNS})`).order('name'));
+  const rows = await run(
+    sb().from('products').select(`id, name, unit, updated_at, price_records(${LIST_RECORD_COLUMNS}), product_stores(store_id)`).order('name'),
+  );
+  return rows.map(({ product_stores: links, ...p }) => ({ ...p, storeIds: (links || []).map((l) => l.store_id) }));
 }
 
 export async function getProduct(id) {
@@ -148,6 +154,51 @@ export async function getProduct(id) {
 
 export async function createProduct({ name, unit }) {
   return run(sb().from('products').insert({ name, unit }).select().single());
+}
+
+// ---------------------------------------------------------------------
+// 取扱（商品×店舗）
+// ---------------------------------------------------------------------
+/** 商品の取扱店舗ID */
+export async function getProductStoreIds(productId) {
+  const rows = await run(sb().from('product_stores').select('store_id').eq('product_id', productId));
+  return rows.map((r) => r.store_id);
+}
+
+/** 店舗の取扱商品ID */
+export async function getStoreProductIds(storeId) {
+  const rows = await run(sb().from('product_stores').select('product_id').eq('store_id', storeId));
+  return rows.map((r) => r.product_id);
+}
+
+/** 外すと消える価格記録の件数（確認ダイアログ用） */
+export async function countLinkedRecords(pairs) {
+  let count = 0;
+  for (const { productId, storeId } of pairs) {
+    const rows = await run(sb().from('price_records').select('id').eq('product_id', productId).eq('store_id', storeId));
+    count += rows.length;
+  }
+  return count;
+}
+
+/**
+ * 取扱の追加・解除。解除した組み合わせの価格記録はDBで削除され、その画像は削除成功後に Storage から消す。
+ * @param add    [{ productId, storeId }]
+ * @param remove [{ productId, storeId }]
+ */
+export async function updateLinks({ add = [], remove = [] }) {
+  if (add.length) {
+    await run(
+      sb().from('product_stores').upsert(add.map((x) => ({ product_id: x.productId, store_id: x.storeId })), { onConflict: 'product_id,store_id', ignoreDuplicates: true }),
+    );
+  }
+  const paths = [];
+  for (const x of remove) {
+    const removed = await run(sb().rpc('unlink_product_store', { p_product_id: x.productId, p_store_id: x.storeId }));
+    paths.push(...(removed || []));
+  }
+  const imageCleanupFailed = !(await removeImages(paths));
+  return { imageCleanupFailed };
 }
 
 export async function updateProduct(id, expectedUpdatedAt, fields) {
@@ -200,14 +251,10 @@ export async function recordNewPrice({ productId, storeId, expectedLatestUpdated
         p_regular_price: fields.regular_price,
         p_volume: fields.volume,
         p_quantity: fields.quantity,
-        p_coupon1_type: fields.coupon1_type,
-        p_coupon1_value: fields.coupon1_value,
-        p_coupon2_type: fields.coupon2_type,
-        p_coupon2_value: fields.coupon2_value,
+        p_discounts: fields.discounts,
         p_year_month: fields.year_month,
         p_event_name: fields.event_name,
         p_image_path: imagePath,
-        p_coupons_stacked: fields.coupons_stacked,
       }),
     );
   } catch (e) {

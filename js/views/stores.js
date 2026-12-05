@@ -31,7 +31,7 @@ export async function render(el, params, ctx) {
       </div>
       <small class="field-error" data-error-for="name" hidden></small>
     </form>
-    <p class="muted">表示順は全商品で共通です。▲▼で並べ替えできます。</p>
+    <p class="muted">表示順は全商品で共通です。▲▼で並べ替えできます。店舗名をタップすると、その店舗の取扱商品を見られます。</p>
     <ul class="list store-list">
       ${
         stores.length
@@ -44,7 +44,7 @@ export async function render(el, params, ctx) {
             <button class="btn icon" type="button" data-move="1" ${i === stores.length - 1 ? 'disabled' : ''} aria-label="下へ">▼</button>
           </div>
           <div class="store-info">
-            <span class="item-title">${esc(s.name)}</span>
+            <a class="item-title" href="#/stores/${esc(s.id)}">${esc(s.name)} ›</a>
             <span class="badge ${esc(s.kind)}">${kindLabel(s.kind)}</span>
           </div>
           <div class="row-actions">

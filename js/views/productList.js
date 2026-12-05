@@ -1,5 +1,5 @@
 import * as api from '../backend.js';
-import { describeRecord, formatUnitPrice, formatYen, normalizeForSearch } from '../calc.js';
+import { effectivePrice, formatUnitPrice, formatYen, normalizeForSearch } from '../calc.js';
 import { esc, errorView, loading, setTitle } from '../ui.js';
 
 const MAX_STORES_IN_CARD = 3;
@@ -12,17 +12,6 @@ function thumbnailPath(records) {
   return withImage[0]?.image_path || null;
 }
 
-/**
- * 店舗1件分の表示価格。クーポンがあればクーポン適用後（2つある場合はその店舗内で安い方）、なければ通常価格。
- * 店舗間の順位付けはしない（並びは店舗管理の固定順）。
- */
-function storePrice(rec) {
-  const d = describeRecord(rec);
-  if (!d.coupons.length) return { price: d.regular.price, unit: d.regular.unit, coupon: false };
-  const c = d.coupons.reduce((a, b) => (b.price < a.price ? b : a));
-  return { price: c.price, unit: c.unit, coupon: true };
-}
-
 function card(p, stores, urls) {
   const records = p.price_records || [];
   const latestByStore = new Map(records.filter((r) => r.slot === 'latest').map((r) => [r.store_id, r]));
@@ -32,10 +21,10 @@ function card(p, stores, urls) {
   const url = thumb ? urls.get(thumb) : null;
   const prices = shown
     .map((s) => {
-      const sp = storePrice(latestByStore.get(s.id));
+      const sp = effectivePrice(latestByStore.get(s.id));
       return `<li>
         <span class="pc-store">${esc(s.name)}</span>
-        <span class="pc-price">${sp.coupon ? '<span class="pc-tag">クーポン</span>' : ''}${esc(formatYen(sp.price))}</span>
+        <span class="pc-price">${sp.discounted ? '<span class="pc-tag">割引後</span>' : ''}${esc(formatYen(sp.price))}</span>
         <span class="pc-per">${esc(formatUnitPrice(sp.unit))}/${esc(p.unit)}</span>
       </li>`;
     })

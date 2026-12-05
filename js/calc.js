@@ -1,47 +1,62 @@
 // 価格計算・入力検証（DOMやSupabaseに依存しない純粋関数。Node の単体テスト対象）
 
-export const UNIT_PRESETS = ['mL', 'L', 'g', 'kg', '枚', '粒', '個', '本', 'm', '回'];
+export const UNIT_PRESETS = ['mL', 'L', 'g', 'kg', '枚', '粒', '錠', '個', '本', 'm', '回'];
 
-export const COUPON_TYPES = {
+export const DISCOUNT_TYPES = {
   percent: '％引き',
   yen: '円引き',
 };
+export const MAX_DISCOUNTS = 5;
+
+/** 割引値そのものの検証（価格に依存しない部分）。問題なければ null */
+export function discountValueError(type, value) {
+  if (type === 'percent') {
+    if (!(value > 0 && value < 100)) return '％は0より大きく100未満で入力してください';
+    if (Math.abs(Math.round(value * 10) - value * 10) > 1e-9) return '％は小数第1位まで入力できます';
+    return null;
+  }
+  if (type === 'yen') {
+    if (!Number.isInteger(value) || value <= 0) return '円引きは1以上の整数で入力してください';
+    return null;
+  }
+  return '割引の種類を選んでください';
+}
 
 /**
- * クーポン適用後価格。
+ * 割引1件を適用した価格。
  * ％引きは「割引額の円未満を切り捨て」る（例: 1,980円の15%引き → 割引297円 → 1,683円）。
  * 適用後が0円以下になる場合は ok:false。
  */
 export function applyCoupon(price, type, value) {
-  if (!Number.isInteger(price) || price <= 0) return { ok: false, error: '通常価格が不正です' };
-  if (type === 'percent') {
-    if (!(value > 0 && value < 100)) return { ok: false, error: '％は0より大きく100未満で入力してください' };
-    const tenths = Math.round(value * 10);
-    if (Math.abs(tenths - value * 10) > 1e-9) return { ok: false, error: '％は小数第1位まで入力できます' };
-    const discount = Math.floor((price * tenths) / 1000); // 整数演算で誤差を避ける
-    const result = price - discount;
-    if (result <= 0) return { ok: false, error: '適用後価格が0円以下になります' };
-    return { ok: true, price: result, discount };
-  }
-  if (type === 'yen') {
-    if (!Number.isInteger(value) || value <= 0) return { ok: false, error: '円引きは1以上の整数で入力してください' };
-    const result = price - value;
-    if (result <= 0) return { ok: false, error: '適用後価格が0円以下になります' };
-    return { ok: true, price: result, discount: value };
-  }
-  return { ok: false, error: 'クーポン種別が不正です' };
+  if (!Number.isInteger(price) || price <= 0) return { ok: false, error: '価格が不正です' };
+  const err = discountValueError(type, value);
+  if (err) return { ok: false, error: err };
+  // 整数演算で誤差を避ける（％は小数第1位まで）
+  const discount = type === 'percent' ? Math.floor((price * Math.round(value * 10)) / 1000) : value;
+  const result = price - discount;
+  if (result <= 0) return { ok: false, error: '適用後価格が0円以下になります' };
+  return { ok: true, price: result, discount };
 }
 
 /**
- * クーポン2つの併用。①を適用した後の価格に②を適用する（％引きの端数は各段階で割引額を切り捨て）。
- * 例: 1,980円 → ①15%引き 1,683円 → ②500円引き 1,183円
+ * 「適用する」にチェックした割引を、並び順のとおり上から順に適用する。
+ * 例: 1,746円 → 50円引き 1,696円 → 10%引き 1,527円
+ * @param discounts [{ type, value, applied }]
+ * @returns {{ ok: boolean, price?: number, steps: Array<{type, value, before, after}>, error?: string }}
  */
-export function applyStacked(price, c1, c2) {
-  const r1 = applyCoupon(price, c1.type, c1.value);
-  if (!r1.ok) return r1;
-  const r2 = applyCoupon(r1.price, c2.type, c2.value);
-  if (!r2.ok) return { ok: false, error: r2.error === '適用後価格が0円以下になります' ? '併用後の価格が0円以下になります' : r2.error };
-  return { ok: true, price: r2.price, discount: price - r2.price, afterFirst: r1.price };
+export function applyDiscounts(price, discounts) {
+  let current = price;
+  const steps = [];
+  for (const d of discounts || []) {
+    if (!d.applied) continue;
+    const r = applyCoupon(current, d.type, Number(d.value));
+    if (!r.ok) {
+      return { ok: false, steps, error: r.error === '適用後価格が0円以下になります' ? '割引後の価格が0円以下になります' : r.error };
+    }
+    steps.push({ type: d.type, value: Number(d.value), before: current, after: r.price });
+    current = r.price;
+  }
+  return { ok: true, price: current, steps };
 }
 
 /** 単位あたりの価格 = 価格 ÷（容量 × 入数） */
@@ -62,8 +77,8 @@ export function formatUnitPrice(v) {
   return v.toLocaleString('ja-JP', opts) + '円';
 }
 
-export function formatCoupon(type, value) {
-  if (type === 'percent') return `${value}%引き`;
+export function formatDiscount(type, value) {
+  if (type === 'percent') return `${Number(value)}%引き`;
   if (type === 'yen') return `${Number(value).toLocaleString('ja-JP')}円引き`;
   return '';
 }
@@ -81,6 +96,7 @@ function toNumber(raw) {
 
 /**
  * 価格記録フォームの入力を検証・正規化する。
+ * raw.discounts: [{ type, value, applied }]（並び順 = 適用順。type が空の行は無視）
  * @returns {{ ok: boolean, errors: Record<string,string>, value: object }}
  */
 export function validateRecord(raw) {
@@ -98,33 +114,22 @@ export function validateRecord(raw) {
   if (String(raw.quantity ?? '').trim() === '') errors.quantity = '入数を入力してください';
   else if (!Number.isInteger(quantity) || quantity <= 0) errors.quantity = '入数は1以上の整数で入力してください';
 
-  const coupons = [];
-  [1, 2].forEach((n) => {
-    const type = raw[`coupon${n}Type`] || '';
-    const rawValue = raw[`coupon${n}Value`];
-    if (!type) return;
-    const value = toNumber(rawValue);
-    if (String(rawValue ?? '').trim() === '' || Number.isNaN(value)) {
-      errors[`coupon${n}Value`] = '割引値を入力してください';
-      return;
-    }
-    if (!errors.regularPrice) {
-      const r = applyCoupon(price, type, value);
-      if (!r.ok) {
-        errors[`coupon${n}Value`] = r.error;
-        return;
-      }
-    }
-    coupons.push({ type, value });
+  const discounts = [];
+  const rowErrors = [];
+  const rawDiscounts = (raw.discounts || []).filter((d) => d && d.type);
+  rawDiscounts.forEach((d, i) => {
+    const value = toNumber(d.value);
+    let err = null;
+    if (String(d.value ?? '').trim() === '' || Number.isNaN(value)) err = '割引値を入力してください';
+    else err = discountValueError(d.type, value);
+    if (err) rowErrors.push(`割引${i + 1}: ${err}`);
+    discounts.push({ type: d.type, value, applied: !!d.applied });
   });
-
-  const wantsStacked = raw.couponsStacked === true || raw.couponsStacked === 'on';
-  if (wantsStacked && !errors.regularPrice && !errors.coupon1Value && !errors.coupon2Value) {
-    if (coupons.length < 2) errors.couponsStacked = '併用するにはクーポンを2つ入力してください';
-    else {
-      const r = applyStacked(price, coupons[0], coupons[1]);
-      if (!r.ok) errors.couponsStacked = r.error;
-    }
+  if (rawDiscounts.length > MAX_DISCOUNTS) errors.discounts = `割引は${MAX_DISCOUNTS}件まで登録できます`;
+  else if (rowErrors.length) errors.discounts = rowErrors.join(' / ');
+  else if (!errors.regularPrice) {
+    const r = applyDiscounts(price, discounts);
+    if (!r.ok) errors.discounts = r.error;
   }
 
   const ym = String(raw.yearMonth ?? '').trim();
@@ -142,12 +147,7 @@ export function validateRecord(raw) {
           regular_price: price,
           volume,
           quantity,
-          // クーポン②だけ入力された場合は①に詰める
-          coupon1_type: coupons[0]?.type ?? null,
-          coupon1_value: coupons[0]?.value ?? null,
-          coupon2_type: coupons[1]?.type ?? null,
-          coupon2_value: coupons[1]?.value ?? null,
-          coupons_stacked: wantsStacked && coupons.length === 2,
+          discounts,
           year_month: ym,
           event_name: eventName || null,
         }
@@ -155,41 +155,43 @@ export function validateRecord(raw) {
   };
 }
 
+/** 記録の割引（jsonb）を配列で取り出す */
+export function recordDiscounts(rec) {
+  return Array.isArray(rec?.discounts) ? rec.discounts : [];
+}
+
 /**
- * 記録1件から表示用の価格行を作る。クーポンがあればクーポン別、なければ通常価格の単価。
- * @returns {{ regular: {price, unit}, coupons: Array<{label, price, unit}> }}
+ * 記録1件から表示用の価格を作る。
+ * - regular: 通常価格と単価
+ * - final: 適用する割引がある場合の割引後価格・単価と適用順のラベル（なければ null）
+ * - unapplied: 登録だけして適用しない割引のラベル
  */
 export function describeRecord(rec) {
-  const regular = { price: rec.regular_price, unit: unitPrice(rec.regular_price, Number(rec.volume), rec.quantity) };
-  const coupons = [];
   const total = Number(rec.volume) * rec.quantity;
-  if (rec.coupons_stacked && rec.coupon1_type && rec.coupon2_type) {
-    const c1 = { type: rec.coupon1_type, value: Number(rec.coupon1_value) };
-    const c2 = { type: rec.coupon2_type, value: Number(rec.coupon2_value) };
-    const r = applyStacked(rec.regular_price, c1, c2);
+  const regular = { price: rec.regular_price, unit: unitPrice(rec.regular_price, total, 1) };
+  const list = recordDiscounts(rec);
+  let final = null;
+  if (list.some((d) => d.applied)) {
+    const r = applyDiscounts(rec.regular_price, list);
     if (r.ok) {
-      coupons.push({
-        label: `クーポン併用 ${formatCoupon(c1.type, c1.value)}＋${formatCoupon(c2.type, c2.value)}`,
+      final = {
         price: r.price,
         unit: unitPrice(r.price, total, 1),
-        stacked: true,
-      });
-      return { regular, coupons };
+        labels: r.steps.map((st) => formatDiscount(st.type, st.value)),
+        steps: r.steps,
+      };
     }
   }
-  [1, 2].forEach((n) => {
-    const type = rec[`coupon${n}_type`];
-    if (!type) return;
-    const value = Number(rec[`coupon${n}_value`]);
-    const r = applyCoupon(rec.regular_price, type, value);
-    if (!r.ok) return;
-    coupons.push({
-      label: `クーポン${n === 1 ? '①' : '②'} ${formatCoupon(type, value)}`,
-      price: r.price,
-      unit: unitPrice(r.price, Number(rec.volume), rec.quantity),
-    });
-  });
-  return { regular, coupons };
+  const unapplied = list.filter((d) => !d.applied).map((d) => formatDiscount(d.type, d.value));
+  return { regular, final, unapplied };
+}
+
+/** 一覧などで使う代表価格: 割引後があればそれ、なければ通常価格 */
+export function effectivePrice(rec) {
+  const d = describeRecord(rec);
+  return d.final
+    ? { price: d.final.price, unit: d.final.unit, discounted: true }
+    : { price: d.regular.price, unit: d.regular.unit, discounted: false };
 }
 
 /** 検索用の正規化（全角半角・大文字小文字・カタカナ/ひらがなを同一視） */
