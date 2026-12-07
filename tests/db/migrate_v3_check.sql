@@ -10,6 +10,8 @@ begin
   select count(*) into cnt from price_records where size_id is null; assert cnt = 0;
   select count(*) into cnt from products where unit = '錠'; assert cnt = 1, '粒 -> 錠';
   select count(*) into cnt from product_stores; assert cnt = 3, 'links kept';
+  select count(*) into cnt from products where pinned; assert cnt = 0, 'v6: nothing pinned after migration';
+  select count(*) into cnt from product_stores where pinned; assert cnt = 0, 'v6: no store pinned after migration';
   -- 旧版アプリと同じ呼び方（サイズなし）でも記録できる
   select updated_at into t from price_records where product_id = p and slot = 'latest' and store_id = (select id from stores where name = 'A');
   r := record_new_price(p, (select id from stores where name = 'A'), t, 880, 100, 1, '[]'::jsonb, '2026-12', null, null);

@@ -435,6 +435,47 @@ try {
     assert.equal(await page.evaluate(() => localStorage.getItem('priceZukan.searchHistory')), '[]');
     await page.evaluate(() => document.activeElement.blur());
   });
+  await step('ピン留め: 一覧ではよく買う商品、商品画面ではよく買う店舗を上に固定', async () => {
+    const names = () => page.locator('.product-grid .pc-name').allTextContents();
+    assert.deepEqual(await names(), ['トイレットペーパー', 'ボディソープ 詰め替え']);
+    const before = await mock((id) => window.__mock.db.products.find((p) => p.id === id).updated_at, productId);
+    await page.locator('.product-item', { hasText: 'ボディソープ' }).locator('[data-pin]').tap();
+    await page.waitForFunction(() => document.querySelector('.product-grid .pc-name').textContent.startsWith('ボディソープ'));
+    assert.equal(await page.locator('.product-item.pinned [data-pin]').getAttribute('aria-pressed'), 'true');
+    const saved = await mock((id) => window.__mock.db.products.find((p) => p.id === id), productId);
+    assert.equal(saved.pinned, true);
+    assert.equal(saved.updated_at, before, 'ピンだけでは更新日時を変えない（編集中の相手と競合しない）');
+    assert.equal(page.url().endsWith('#/'), true, 'ピンを押しても商品画面へは移らない');
+    // 検索中もピン留めが上
+    await page.fill('.search', 'ー');
+    assert.deepEqual(await names(), ['ボディソープ 詰め替え', 'トイレットペーパー']);
+    await page.tap('.search-clear');
+    await page.evaluate(() => document.activeElement.blur());
+    await page.screenshot({ path: path.join(SHOTS, '05d-list-pinned.png') });
+    // 商品画面: 店舗のピン留め
+    await page.locator('.product-item', { hasText: 'ボディソープ' }).locator('a').click();
+    await page.waitForSelector('.store-card');
+    assert.deepEqual(await cardNames(), ['ドラッグA', '通販C']);
+    await storeCard('通販C').locator('[data-pin]').tap();
+    assert.deepEqual(await cardNames(), ['通販C', 'ドラッグA'], 'ピン留めした店舗が上');
+    assert.equal(await mock((id) => window.__mock.db.links.find((l) => l.product_id === id && l.pinned)?.store_id, productId), await storeIdOf('通販C'));
+    await page.goto(`${base}/#/`);
+    await page.waitForSelector('.product-grid a');
+    await page.goto(`${base}/#/products/${productId}`);
+    await page.waitForSelector('.store-card');
+    assert.deepEqual(await cardNames(), ['通販C', 'ドラッグA'], '開き直してもピン留めが残る');
+    await shot('04b-detail-pinned');
+    // ほかの商品には影響しない（トイレットペーパーは通販Cを扱っていないので確認は件数のみ）
+    assert.equal(await mock(() => window.__mock.db.links.filter((l) => l.pinned).length), 1);
+    // 外す
+    await storeCard('通販C').locator('[data-pin]').tap();
+    assert.deepEqual(await cardNames(), ['ドラッグA', '通販C']);
+    await page.goto(`${base}/#/`);
+    await page.waitForSelector('.product-grid a');
+    await page.locator('.product-item', { hasText: 'ボディソープ' }).locator('[data-pin]').tap();
+    await page.waitForFunction(() => document.querySelector('.product-grid .pc-name').textContent.startsWith('トイレット'));
+    assert.equal(await mock(() => window.__mock.db.products.some((p) => p.pinned) || window.__mock.db.links.some((l) => l.pinned)), false);
+  });
   await step('一覧の上部（検索・商品追加・店舗管理）はスクロールしても固定', async () => {
     // 行を増やしてスクロールできるようにする
     await mock(() => {

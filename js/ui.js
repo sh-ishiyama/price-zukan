@@ -61,3 +61,14 @@ export function clearErrorOnInput(form) {
     if (msg) msg.hidden = true;
   });
 }
+
+/** ピン留めボタン（押すたびに固定・解除）。name は読み上げ用の対象名 */
+export function pinButton(pinned, name) {
+  return `<button type="button" class="pin-btn" data-pin aria-pressed="${pinned ? 'true' : 'false'}" aria-label="${esc(name)}を${pinned ? 'ピン留めから外す' : '上にピン留め'}"><span aria-hidden="true">📌</span></button>`;
+}
+
+/** ピン留めボタンの表示を切り替える */
+export function setPinButton(btn, pinned, name) {
+  btn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+  btn.setAttribute('aria-label', `${name}を${pinned ? 'ピン留めから外す' : '上にピン留め'}`);
+}

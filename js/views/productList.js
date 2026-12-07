@@ -1,6 +1,6 @@
 import * as api from '../backend.js';
-import { addSearchHistory, cheapestLatest, effectivePrice, formatUnitPrice, formatYen, normalizeForSearch, pickThumbnail } from '../calc.js';
-import { esc, errorView, loading, setTitle } from '../ui.js';
+import { addSearchHistory, cheapestLatest, effectivePrice, formatUnitPrice, formatYen, normalizeForSearch, pickThumbnail, pinnedFirst } from '../calc.js';
+import { esc, errorView, loading, pinButton, setTitle, toast } from '../ui.js';
 
 let lastQuery = '';
 const HISTORY_KEY = 'priceZukan.searchHistory';
@@ -39,13 +39,13 @@ function row(p, stores, urls) {
       </span>`;
   }
   return `
-    <li class="product-item" data-id="${esc(p.id)}"><a class="product-card" href="#/products/${esc(p.id)}">
+    <li class="product-item${p.pinned ? ' pinned' : ''}" data-id="${esc(p.id)}"><a class="product-card" href="#/products/${esc(p.id)}">
       ${url ? `<img class="pc-thumb" src="${esc(url)}" alt="" loading="lazy">` : '<span class="pc-thumb none" aria-hidden="true">🧴</span>'}
       <span class="pc-body">
         <span class="pc-name">${esc(p.name)}</span>
         ${priceHtml}
       </span>
-    </a></li>`;
+    </a>${pinButton(p.pinned, p.name)}</li>`;
 }
 
 export async function render(el, _params, ctx) {
@@ -84,7 +84,8 @@ export async function render(el, _params, ctx) {
 
   const draw = () => {
     const q = normalizeForSearch(search.value.trim());
-    const items = products.filter((p) => !q || normalizeForSearch(p.name).includes(q));
+    // ピン留めした商品を上に（それぞれの中は名前順のまま）
+    const items = pinnedFirst(products.filter((p) => !q || normalizeForSearch(p.name).includes(q)), (p) => p.pinned);
     if (!products.length) {
       listEl.innerHTML = '<li class="empty">商品がまだありません。「商品を追加」から登録してください。</li>';
     } else if (!items.length) {
@@ -157,9 +158,23 @@ export async function render(el, _params, ctx) {
     setQuery('');
     search.focus();
   });
-  // 検索結果から商品を開いたら、その検索語を履歴に残す
-  listEl.addEventListener('click', (e) => {
-    if (e.target.closest('a.product-card')) remember();
+  listEl.addEventListener('click', async (e) => {
+    // 検索結果から商品を開いたら、その検索語を履歴に残す
+    if (e.target.closest('a.product-card')) return remember();
+    const btn = e.target.closest('[data-pin]');
+    if (!btn) return;
+    const p = products.find((x) => x.id === btn.closest('.product-item').dataset.id);
+    const pinned = !p.pinned;
+    p.pinned = pinned; // 先に並べ替えて見せ、保存に失敗したら戻す
+    draw();
+    try {
+      await api.setProductPinned(p.id, pinned);
+      toast(pinned ? `「${p.name}」を上にピン留めしました` : `「${p.name}」のピン留めを外しました`);
+    } catch (err) {
+      p.pinned = !pinned;
+      draw();
+      toast('ピン留めを保存できませんでした: ' + err.message, 'error');
+    }
   });
   draw();
 }

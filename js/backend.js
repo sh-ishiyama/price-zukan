@@ -146,7 +146,7 @@ export async function listProducts() {
   const rows = await run(
     sb()
       .from('products')
-      .select(`id, name, unit, updated_at, price_records(${LIST_RECORD_COLUMNS}), product_stores(store_id), product_sizes(${SIZE_COLUMNS})`)
+      .select(`id, name, unit, pinned, updated_at, price_records(${LIST_RECORD_COLUMNS}), product_stores(store_id), product_sizes(${SIZE_COLUMNS})`)
       .order('name'),
   );
   return rows.map(({ product_stores: links, product_sizes: sizes, ...p }) => ({
@@ -154,6 +154,11 @@ export async function listProducts() {
     storeIds: (links || []).map((l) => l.store_id),
     sizes: sortSizes(sizes || []),
   }));
+}
+
+/** 商品のピン留め（一覧の上に固定）。二人の端末で共有する */
+export async function setProductPinned(id, pinned) {
+  await run(sb().from('products').update({ pinned }).eq('id', id));
 }
 
 export async function getProduct(id) {
@@ -206,6 +211,16 @@ export async function deleteSize(sizeId) {
 export async function getProductStoreIds(productId) {
   const rows = await run(sb().from('product_stores').select('store_id').eq('product_id', productId));
   return rows.map((r) => r.store_id);
+}
+
+/** 商品の取扱店舗と、その店舗のピン留め [{ store_id, pinned }] */
+export async function getProductStoreLinks(productId) {
+  return run(sb().from('product_stores').select('store_id, pinned').eq('product_id', productId));
+}
+
+/** 商品画面での店舗のピン留め（その商品の画面で上に固定） */
+export async function setStorePinned(productId, storeId, pinned) {
+  await run(sb().from('product_stores').update({ pinned }).eq('product_id', productId).eq('store_id', storeId));
 }
 
 /** 店舗の取扱商品ID */

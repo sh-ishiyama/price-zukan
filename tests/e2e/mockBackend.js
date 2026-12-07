@@ -73,9 +73,13 @@ export async function listProducts() {
     sizes: clone(sizesOf(p.id)),
   }));
 }
+export async function setProductPinned(id, pinned) {
+  const p = db.products.find((x) => x.id === id);
+  if (p) p.pinned = pinned; // DB と同じく、ピンだけの変更では updated_at を変えない
+}
 export async function getProduct(id) { const p = db.products.find((x) => x.id === id); return p ? clone(p) : null; }
 export async function createProduct({ name, unit }) {
-  const p = { id: uid(), name, unit, updated_at: now() };
+  const p = { id: uid(), name, unit, pinned: false, updated_at: now() };
   db.products.push(p);
   db.sizes.push({ id: uid(), product_id: p.id, name: '通常', sort_order: 1, created_at: now(), updated_at: now() }); // DB のトリガーと同じ
   return clone(p);
@@ -120,12 +124,17 @@ export async function deleteProduct(id) {
 }
 const hasLink = (pid, sid) => db.links.some((l) => l.product_id === pid && l.store_id === sid);
 export async function getProductStoreIds(productId) { return db.links.filter((l) => l.product_id === productId).map((l) => l.store_id); }
+export async function getProductStoreLinks(productId) { return clone(db.links.filter((l) => l.product_id === productId).map((l) => ({ store_id: l.store_id, pinned: !!l.pinned }))); }
+export async function setStorePinned(productId, storeId, pinned) {
+  const l = db.links.find((x) => x.product_id === productId && x.store_id === storeId);
+  if (l) l.pinned = pinned;
+}
 export async function getStoreProductIds(storeId) { return db.links.filter((l) => l.store_id === storeId).map((l) => l.product_id); }
 export async function countLinkedRecords(pairs) {
   return pairs.reduce((n, x) => n + db.records.filter((r) => r.product_id === x.productId && r.store_id === x.storeId).length, 0);
 }
 export async function updateLinks({ add = [], remove = [] }) {
-  add.forEach((x) => { if (!hasLink(x.productId, x.storeId)) db.links.push({ product_id: x.productId, store_id: x.storeId }); });
+  add.forEach((x) => { if (!hasLink(x.productId, x.storeId)) db.links.push({ product_id: x.productId, store_id: x.storeId, pinned: false }); });
   const paths = [];
   remove.forEach((x) => {
     db.records.filter((r) => r.product_id === x.productId && r.store_id === x.storeId && r.image_path).forEach((r) => paths.push(r.image_path));

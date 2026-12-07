@@ -1,24 +1,30 @@
 -- =====================================================================
--- 日用品価格図鑑 : Supabase スキーマ（v5）
+-- 日用品価格図鑑 : Supabase スキーマ（v6）
 -- Supabase ダッシュボード > SQL Editor に貼り付けて実行する。
--- 新規環境でも、既存環境（v1 〜 v4）の再実行でも使える（登録済みのデータは移行して残す）。
+-- 新規環境でも、既存環境（v1 〜 v5）の再実行でも使える（登録済みのデータは移行して残す）。
 --
 -- v2: クーポン①②の併用
 -- v3: 割引を最大5件のリスト（適用ON/OFF・並び順＝適用順）に変更、商品×店舗の取扱（product_stores）を追加
 -- v4: 商品ごとのサイズ（product_sizes。例: 通常・大容量）を追加。価格履歴は 商品×店舗×サイズ ごとに最新と前回
 -- v5: 記録を別の店舗・サイズへ移す関数 move_price_record を追加（店舗を間違えて記録したときの修正用）
+-- v6: ピン留め（products.pinned: 一覧の上に固定、product_stores.pinned: 商品画面でその店舗を上に固定）
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
 -- 共通関数
 -- ---------------------------------------------------------------------
 -- 更新日時の自動更新（複数端末の競合検知に使う）
+-- ピン留め（pinned）だけを変えたときは更新日時を変えない（相手が編集中でも、その保存を競合にしない）
 create or replace function public.touch_updated_at()
 returns trigger
 language plpgsql
 set search_path = public
 as $$
 begin
+  if (to_jsonb(new) - 'pinned' - 'updated_at') = (to_jsonb(old) - 'pinned' - 'updated_at') then
+    new.updated_at := old.updated_at;
+    return new;
+  end if;
   new.updated_at := clock_timestamp();
   return new;
 end;
@@ -170,6 +176,10 @@ create table if not exists public.product_stores (
   primary key (product_id, store_id)
 );
 create index if not exists product_stores_store_idx on public.product_stores(store_id);
+
+-- ピン留め（v6）: よく買う商品を一覧の上に、よく買う店舗を商品画面の上に固定する。二人の端末で共有
+alter table public.products       add column if not exists pinned boolean not null default false;
+alter table public.product_stores add column if not exists pinned boolean not null default false;
 
 -- ---------------------------------------------------------------------
 -- 価格記録。商品×店舗×サイズごとに slot='latest'（最新）と 'previous'（前回）の最大2件。

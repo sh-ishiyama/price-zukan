@@ -1,6 +1,6 @@
 import * as api from '../backend.js';
-import { describeRecord, formatUnitPrice, formatYen } from '../calc.js';
-import { esc, errorView, kindLabel, loading, setBack, setTitle } from '../ui.js';
+import { describeRecord, formatUnitPrice, formatYen, pinnedFirst } from '../calc.js';
+import { esc, errorView, kindLabel, loading, pinButton, setBack, setPinButton, setTitle, toast } from '../ui.js';
 
 function fmtYm(ym) {
   const [y, m] = String(ym).split('-');
@@ -44,12 +44,12 @@ export async function render(el, params, ctx) {
   setTitle('商品詳細');
   setBack('#/');
   loading(el);
-  let product, allStores, linkedIds, records, sizes, urls;
+  let product, allStores, links, records, sizes, urls;
   try {
-    [product, allStores, linkedIds, records, sizes] = await Promise.all([
+    [product, allStores, links, records, sizes] = await Promise.all([
       api.getProduct(params.id),
       api.listStores(),
-      api.getProductStoreIds(params.id),
+      api.getProductStoreLinks(params.id),
       api.listRecords(params.id),
       api.listSizes(params.id),
     ]);
@@ -63,9 +63,10 @@ export async function render(el, params, ctx) {
     return;
   }
   setTitle(product.name);
-  // 取扱のある店舗だけを、店舗管理の固定順で表示する
-  const linked = new Set(linkedIds);
-  const stores = allStores.filter((s) => linked.has(s.id));
+  // 取扱のある店舗だけを表示する。ピン留めした店舗が上、それぞれの中は店舗管理の固定順
+  const pinned = new Map(links.map((l) => [l.store_id, !!l.pinned]));
+  const linkedStores = allStores.filter((s) => pinned.has(s.id));
+  const stores = pinnedFirst(linkedStores, (s) => pinned.get(s.id));
 
   // 店舗 → サイズ → { latest, previous }
   const byStore = new Map();
@@ -90,17 +91,17 @@ export async function render(el, params, ctx) {
     .map((s) => {
       const bySize = byStore.get(s.id) || new Map();
       const base = `#/products/${esc(product.id)}/record?store=${esc(s.id)}`;
-      const head = `<header class="store-head"><h3><a href="#/stores/${esc(s.id)}">${esc(s.name)}</a></h3><span class="badge ${esc(s.kind)}">${kindLabel(s.kind)}</span></header>`;
+      const head = `<header class="store-head"><h3><a href="#/stores/${esc(s.id)}">${esc(s.name)}</a></h3><span class="badge ${esc(s.kind)}">${kindLabel(s.kind)}</span>${pinButton(pinned.get(s.id), s.name)}</header>`;
       const recorded = sizes.filter((z) => bySize.get(z.id)?.latest);
       const missing = sizes.filter((z) => !bySize.get(z.id)?.latest);
       if (!recorded.length) {
-        return `<section class="card store-card" data-store="${esc(s.id)}">${head}
+        return `<section class="card store-card${pinned.get(s.id) ? ' pinned' : ''}" data-store="${esc(s.id)}">${head}
           <p class="unregistered">未登録</p>
           <div class="btn-row"><a class="btn primary" href="${base}&mode=new">新しい価格を記録</a></div>
         </section>`;
       }
       if (!multiSize) {
-        return `<section class="card store-card" data-store="${esc(s.id)}">${head}${compare(bySize.get(sizes[0].id), base, sizes[0])}</section>`;
+        return `<section class="card store-card${pinned.get(s.id) ? ' pinned' : ''}" data-store="${esc(s.id)}">${head}${compare(bySize.get(sizes[0].id), base, sizes[0])}</section>`;
       }
       // サイズごとに最新・前回を並べる（記録のあるサイズだけ）
       const blocks = recorded
@@ -109,7 +110,7 @@ export async function render(el, params, ctx) {
       const other = missing.length
         ? `<div class="btn-row"><a class="btn small" href="${base}&size=${esc(missing[0].id)}&mode=new">＋ ほかのサイズの価格を記録</a></div>`
         : '';
-      return `<section class="card store-card" data-store="${esc(s.id)}">${head}${blocks}${other}</section>`;
+      return `<section class="card store-card${pinned.get(s.id) ? ' pinned' : ''}" data-store="${esc(s.id)}">${head}${blocks}${other}</section>`;
     })
     .join('');
 
@@ -125,9 +126,36 @@ export async function render(el, params, ctx) {
     </section>
     ${
       stores.length
-        ? storeCards
+        ? `<div class="store-cards">${storeCards}</div>`
         : `<div class="card"><p>取扱店舗が登録されていません。「取扱店舗を編集」から、この商品を売っているお店を選んでください。</p>${
             allStores.length ? '' : '<a class="btn primary" href="#/stores">店舗管理へ</a>'
           }</div>`
     }`;
+
+  // 店舗のピン留め: 押すとその店舗をこの商品の画面で上に固定（ほかの商品には影響しない）
+  const cardsEl = el.querySelector('.store-cards');
+  if (!cardsEl) return;
+  const reorder = () =>
+    pinnedFirst(linkedStores, (s) => pinned.get(s.id)).forEach((s) => {
+      const sec = cardsEl.querySelector(`[data-store="${CSS.escape(s.id)}"]`);
+      sec.classList.toggle('pinned', pinned.get(s.id));
+      setPinButton(sec.querySelector('[data-pin]'), pinned.get(s.id), s.name);
+      cardsEl.appendChild(sec);
+    });
+  cardsEl.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-pin]');
+    if (!btn) return;
+    const store = stores.find((s) => s.id === btn.closest('.store-card').dataset.store);
+    const next = !pinned.get(store.id);
+    pinned.set(store.id, next);
+    reorder();
+    try {
+      await api.setStorePinned(product.id, store.id, next);
+      toast(next ? `「${store.name}」を上にピン留めしました` : `「${store.name}」のピン留めを外しました`);
+    } catch (err) {
+      pinned.set(store.id, !next);
+      reorder();
+      toast('ピン留めを保存できませんでした: ' + err.message, 'error');
+    }
+  });
 }

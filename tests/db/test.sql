@@ -226,3 +226,31 @@ begin
 end $$;
 reset role;
 select relname, relrowsecurity from pg_class where relname in ('stores','products','product_sizes','product_stores','price_records') order by 1;
+
+-- v6: ピン留め（authenticated で操作できる・ピンだけの変更では updated_at を変えない）
+set role authenticated;
+do $$
+declare p uuid; s uuid; t timestamptz; t2 timestamptz; pinned_ok boolean;
+begin
+  insert into products(name, unit) values ('ピン確認', '個') returning id, updated_at into p, t;
+  insert into stores(name, kind, sort_order) values ('ピン店', 'store', 99) returning id into s;
+  insert into product_stores(product_id, store_id) values (p, s);
+  assert not (select pinned from products where id = p), 'products.pinned defaults to false';
+  assert not (select pinned from product_stores where product_id = p and store_id = s), 'product_stores.pinned defaults to false';
+  update products set pinned = true where id = p;
+  select pinned, updated_at into pinned_ok, t2 from products where id = p;
+  assert pinned_ok and t2 = t, 'pin only: updated_at unchanged';
+  update product_stores set pinned = true where product_id = p and store_id = s;
+  assert (select pinned from product_stores where product_id = p and store_id = s), 'store pinned';
+  -- ほかの列を変えたら更新日時は進む（競合検知はそのまま）
+  update products set name = 'ピン確認2' where id = p;
+  assert (select updated_at from products where id = p) > t, 'other change bumps updated_at';
+  -- 店舗の並べ替えも従来どおり更新日時が進む
+  select updated_at into t from stores where id = s;
+  perform set_store_order(array[s]);
+  assert (select updated_at from stores where id = s) > t, 'store order bumps updated_at';
+  delete from products where id = p;
+  delete from stores where id = s;
+  raise notice 'pin scenario: OK';
+end $$;
+reset role;
