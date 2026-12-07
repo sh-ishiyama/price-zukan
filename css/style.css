@@ -173,9 +173,10 @@ fieldset.coupon select { flex: 0 0 112px; }
 .photo-actions [hidden] { display: none; }
 
 /* 商品一覧（左に小さいサムネイル、右に商品名と最安の1件を並べた横長の行） */
-.product-grid { display: grid; grid-template-columns: 1fr; gap: 6px; }
-@media (min-width: 700px) { .product-grid { grid-template-columns: 1fr 1fr; } }
-.product-item { position: relative; }
+/* minmax(0, 1fr): 長い商品名（折り返さない）で列が画面幅より広がらないようにする */
+.product-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+@media (min-width: 700px) { .product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.product-item { position: relative; min-width: 0; }
 .product-card {
   display: flex; align-items: center; gap: 10px; min-height: 68px; padding: 6px 44px 6px 6px; margin: 0 !important;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);

@@ -480,11 +480,16 @@ try {
     // 行を増やしてスクロールできるようにする
     await mock(() => {
       for (let i = 1; i <= 15; i++) window.__mock.db.products.push({ id: `dummy-${i}`, name: `ダミー商品${String(i).padStart(2, '0')}`, unit: '個', updated_at: '2026-12-01T00:00:00.000Z' });
+      // 長い商品名でも画面幅からはみ出さない（実機で横にずれた不具合の再発防止）
+      window.__mock.db.products.push({ id: 'dummy-long', name: 'とても長い商品名の詰め替え用ボディソープ 大容量 2000mL お得パック', unit: '個', updated_at: '2026-12-01T00:00:00.000Z' });
     });
     await page.goto(`${base}/#/stores`);
     await page.waitForSelector('.store-row');
     await page.goto(`${base}/#/`);
     await page.waitForSelector('.product-grid a');
+    await noHScroll();
+    const listW = await page.locator('.product-grid').evaluate((e) => e.scrollWidth <= e.clientWidth + 1);
+    assert.ok(listW, '一覧の行が画面幅に収まる');
     const rowH = await page.locator('.product-card').first().evaluate((e) => e.offsetHeight);
     assert.ok(rowH <= 80, `一覧の行は低い横長（${rowH}px）`);
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
