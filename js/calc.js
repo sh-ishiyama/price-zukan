@@ -265,3 +265,31 @@ export function cheapestLatest(records, stores, sizes = []) {
     size: (sizes || []).find((z) => z.id === record.size_id) || null,
   };
 }
+
+// ---------------------------------------------------------------------
+// 検索履歴・並べ替え・ピン留め
+// ---------------------------------------------------------------------
+export const MAX_SEARCH_HISTORY = 8;
+
+/** 検索履歴に語を加えた新しい配列（新しい順。表記ゆれ違いの同じ語は1つにまとめる。空文字は加えない） */
+export function addSearchHistory(history, query, max = MAX_SEARCH_HISTORY) {
+  const q = String(query ?? '').trim();
+  const list = (Array.isArray(history) ? history : []).filter((h) => typeof h === 'string' && h.trim());
+  if (!q) return list.slice(0, max);
+  const key = normalizeForSearch(q);
+  return [q, ...list.filter((h) => normalizeForSearch(h.trim()) !== key)].slice(0, max);
+}
+
+/** 配列の from 番目を to 番目へ移した新しい配列 */
+export function moveItem(items, from, to) {
+  const a = [...items];
+  if (from < 0 || from >= a.length) return a;
+  const [x] = a.splice(from, 1);
+  a.splice(Math.max(0, Math.min(to, a.length)), 0, x);
+  return a;
+}
+
+/** ピン留めしたものを先頭に（それぞれの中の順番は保つ） */
+export function pinnedFirst(items, isPinned) {
+  return [...items.filter((x) => isPinned(x)), ...items.filter((x) => !isPinned(x))];
+}

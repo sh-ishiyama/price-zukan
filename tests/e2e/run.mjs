@@ -76,6 +76,20 @@ async function fillRecord({ price, volume, quantity, discounts, event, image }) 
   }
 }
 const save = async () => { await page.click('button[type=submit]'); };
+/** 指で「≡」をつかんで dy ピクセル動かす（CDP のタッチ入力。iPhone と同じくタッチで操作する） */
+async function touchDrag(locator, dy) {
+  const box = await locator.boundingBox();
+  const x = box.x + box.width / 2;
+  const y0 = box.y + box.height / 2;
+  const cdp = await context.newCDPSession(page);
+  const touch = (type, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  await touch('touchStart', y0);
+  for (let i = 1; i <= 10; i++) await touch('touchMove', y0 + (dy * i) / 10);
+  await shot('02a-store-dragging');
+  await touch('touchEnd', y0 + dy);
+  await cdp.detach();
+}
+const storeOrder = () => page.evaluate(() => [...document.querySelectorAll('.store-row .item-title')].map((e) => e.textContent.replace(/\s*›$/, '')).join());
 const storeIdOf = (name) => mock((n) => window.__mock.db.stores.find((s) => s.name === n).id, name);
 const cardNames = () => page.locator('.store-card h3').allTextContents();
 
@@ -107,8 +121,21 @@ try {
       await page.click('.add-store button');
       await page.waitForSelector(`.store-row:has-text("${n}")`);
     }
-    await page.locator('.store-row', { hasText: '通販C' }).locator('[data-move="-1"]').click();
+    // 「≡」を指でつかんで1つ上へ（行の高さ＋すき間ぶんより少し多めに動かす）
+    const rowH = await page.locator('.store-row').first().evaluate((r) => r.offsetHeight + 8);
+    await touchDrag(page.locator('.store-row', { hasText: '通販C' }).locator('.drag-handle'), -rowH * 0.8);
     await page.waitForFunction(() => [...document.querySelectorAll('.store-row .item-title')].map((e) => e.textContent.replace(/\s*›$/, '')).join() === 'ドラッグA,通販C,スーパーB');
+    await page.waitForSelector('.store-row:not(.dragging)');
+    assert.deepEqual(await mock(() => [...window.__mock.db.stores].sort((a, b) => a.sort_order - b.sort_order).map((s) => s.name)), ['ドラッグA', '通販C', 'スーパーB'], '並び順が保存される');
+    // 少しだけ動かして離したら順番は変わらない
+    await touchDrag(page.locator('.store-row', { hasText: 'ドラッグA' }).locator('.drag-handle'), 10);
+    assert.equal(await storeOrder(), 'ドラッグA,通販C,スーパーB');
+    // 先頭を一番下へ
+    await touchDrag(page.locator('.store-row', { hasText: 'ドラッグA' }).locator('.drag-handle'), rowH * 2);
+    await page.waitForFunction(() => [...document.querySelectorAll('.store-row .item-title')].map((e) => e.textContent.replace(/\s*›$/, '')).join() === '通販C,スーパーB,ドラッグA');
+    await touchDrag(page.locator('.store-row', { hasText: 'ドラッグA' }).locator('.drag-handle'), -rowH * 2);
+    await page.waitForFunction(() => [...document.querySelectorAll('.store-row .item-title')].map((e) => e.textContent.replace(/\s*›$/, '')).join() === 'ドラッグA,通販C,スーパーB');
+    assert.equal(await page.evaluate(() => window.scrollY), 0, 'つかんで動かしても画面はスクロールしない');
     await page.locator('.store-row', { hasText: 'スーパーB' }).locator('[data-edit]').click();
     await page.fill('.edit-store [name=name]', 'スーパーB 本店');
     await page.click('.edit-store button[type=submit]');
@@ -355,7 +382,7 @@ try {
     // 一覧には単価がいちばん安い店舗（通販C 1.27円/mL < ドラッグA 1.61円/mL）だけを出す
     assert.match(cardTxt, /通販C\s*割引後¥1,520\s*1\.27円\/mL/);
     assert.ok(!/ドラッグA|スーパーB|ほか/.test(cardTxt), 'ほかの店舗は出さない');
-    assert.equal(await page.locator('.product-card .pc-prices li').count(), 1);
+    assert.equal(await page.locator('.product-card .pc-best').count(), 1);
     assert.equal(await page.locator('.product-card img.pc-thumb').count(), 1, 'thumbnail');
     await page.fill('.search', '');
     assert.match(await page.locator('.product-card', { hasText: 'トイレット' }).textContent(), /価格未登録/);
@@ -364,6 +391,71 @@ try {
     await page.fill('.search', 'xyz');
     assert.match(await page.textContent('.product-grid'), /該当する商品がありません/);
     await page.fill('.search', '');
+  });
+  await step('検索欄: ×で一括クリア・検索履歴', async () => {
+    await page.evaluate(() => localStorage.removeItem('priceZukan.searchHistory'));
+    await page.goto(`${base}/#/stores`);
+    await page.waitForSelector('.store-row');
+    await page.goto(`${base}/#/`);
+    await page.waitForSelector('.product-grid a');
+    assert.equal(await page.isVisible('.search-clear'), false, '空のときは×を出さない');
+    await page.click('.search');
+    assert.equal(await page.isVisible('.search-history'), false, '履歴が無いときは出さない');
+    await page.fill('.search', 'ぼでぃ');
+    await page.press('.search', 'Enter');
+    assert.equal(await page.isVisible('.search-clear'), true);
+    await page.tap('.search-clear');
+    assert.equal(await page.inputValue('.search'), '');
+    assert.equal(await page.locator('.product-grid a').count(), 2, 'クリアすると全件に戻る');
+    // ×の後は検索欄にフォーカスが残り、履歴が出る
+    await page.waitForSelector('.search-history:not([hidden])');
+    assert.deepEqual(await page.locator('.sh-item').allTextContents(), ['🕘 ぼでぃ']);
+    // 検索結果から商品を開いたら、その語も履歴に残る（新しい順）
+    await page.fill('.search', 'トイレ');
+    await page.click('.product-grid a');
+    await page.waitForSelector('.product-head');
+    await page.goBack();
+    await page.waitForSelector('.product-grid a');
+    await page.tap('.search-clear');
+    await page.waitForSelector('.search-history:not([hidden])');
+    assert.deepEqual(await page.locator('.sh-item').allTextContents(), ['🕘 トイレ', '🕘 ぼでぃ']);
+    await shot('05b-search-history');
+    // 履歴をタップするとその語で検索
+    await page.locator('.sh-item', { hasText: 'ぼでぃ' }).tap();
+    assert.equal(await page.inputValue('.search'), 'ぼでぃ');
+    assert.equal(await page.locator('.product-grid a').count(), 1);
+    assert.equal(await page.isVisible('.search-history'), false);
+    // 1件ずつ消す・全部消す
+    await page.tap('.search-clear');
+    await page.waitForSelector('.search-history:not([hidden])');
+    await page.locator('.search-history li', { hasText: 'トイレ' }).locator('.sh-del').tap();
+    assert.deepEqual(await page.locator('.sh-item').allTextContents(), ['🕘 ぼでぃ']);
+    await page.tap('.sh-clear-all');
+    assert.equal(await page.isVisible('.search-history'), false);
+    assert.equal(await page.evaluate(() => localStorage.getItem('priceZukan.searchHistory')), '[]');
+    await page.evaluate(() => document.activeElement.blur());
+  });
+  await step('一覧の上部（検索・商品追加・店舗管理）はスクロールしても固定', async () => {
+    // 行を増やしてスクロールできるようにする
+    await mock(() => {
+      for (let i = 1; i <= 15; i++) window.__mock.db.products.push({ id: `dummy-${i}`, name: `ダミー商品${String(i).padStart(2, '0')}`, unit: '個', updated_at: '2026-12-01T00:00:00.000Z' });
+    });
+    await page.goto(`${base}/#/stores`);
+    await page.waitForSelector('.store-row');
+    await page.goto(`${base}/#/`);
+    await page.waitForSelector('.product-grid a');
+    const rowH = await page.locator('.product-card').first().evaluate((e) => e.offsetHeight);
+    assert.ok(rowH <= 80, `一覧の行は低い横長（${rowH}px）`);
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    await page.waitForFunction(() => window.scrollY > 300);
+    const top = await page.locator('.list-top').boundingBox();
+    const header = await page.locator('.app-header').boundingBox();
+    assert.ok(Math.abs(top.y - (header.y + header.height)) <= 1, `ヘッダーのすぐ下に固定（${top.y}）`);
+    for (const sel of ['.search', 'text=＋ 商品を追加', 'text=店舗管理']) assert.equal(await page.isVisible(sel), true, sel);
+    await page.screenshot({ path: path.join(SHOTS, '05c-list-scrolled.png') });
+    await page.click('.list-top >> text=店舗管理');
+    await page.waitForSelector('.store-row');
+    await mock(() => { window.__mock.db.products = window.__mock.db.products.filter((p) => !p.id.startsWith('dummy-')); });
   });
   await step('店舗詳細: 取扱商品の一覧と、店舗側からの取扱登録', async () => {
     await page.goto(`${base}/#/stores`);
@@ -468,7 +560,7 @@ try {
     await page.waitForSelector('.product-grid a');
     const card = page.locator('.product-card', { hasText: 'トイレット' });
     assert.match(await card.textContent(), /スーパーB 本店\s*大容量\s*¥698\s*29\.08円\/ロール/);
-    assert.equal(await card.locator('.pc-prices li').count(), 1);
+    assert.equal(await card.locator('.pc-best').count(), 1);
     await shot('09-list-cheapest');
     // 店舗詳細: サイズごとの最新価格
     await page.goto(`${base}/#/stores/${superB}`);

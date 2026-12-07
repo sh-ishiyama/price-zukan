@@ -59,8 +59,18 @@ async function render() {
   }
 }
 
+// 画面上部に固定する要素（一覧の検索欄など）を、ヘッダーのすぐ下に置くための高さ
+function trackHeaderHeight() {
+  const header = document.querySelector('.app-header');
+  const set = () => document.documentElement.style.setProperty('--header-h', `${header.offsetHeight}px`);
+  set();
+  if ('ResizeObserver' in window) new ResizeObserver(set).observe(header);
+  else window.addEventListener('resize', set);
+}
+
 async function start() {
   window.__appStarted = true;
+  trackHeaderHeight();
   const cfgErr = api.configError();
   if (cfgErr) {
     setTitle('設定エラー');

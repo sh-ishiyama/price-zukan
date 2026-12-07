@@ -170,3 +170,27 @@ test('一覧に出すのは最新記録のうち単価がいちばん安い店�
   assert.equal(cheapestLatest([rec('B', 'n', 'latest', 100, 1), rec('A', 'L', 'latest', 200, 2)], stores, sizes).store.id, 'A');
   assert.equal(cheapestLatest([rec('A', 'n', 'previous', 100, 1)], stores, sizes), null);
 });
+
+test('検索履歴: 新しい順・重複（表記ゆれ含む）はまとめる・上限', async () => {
+  const { addSearchHistory } = await import('../js/calc.js');
+  assert.deepEqual(addSearchHistory([], ' シャンプー '), ['シャンプー']);
+  assert.deepEqual(addSearchHistory(['しゃんぷー', '洗剤'], 'シャンプー'), ['シャンプー', '洗剤']);
+  assert.deepEqual(addSearchHistory(['洗剤'], '   '), ['洗剤']);
+  assert.deepEqual(addSearchHistory(null, 'a'), ['a']);
+  assert.deepEqual(addSearchHistory(['b', 'c', 'd'], 'a', 3), ['a', 'b', 'c']);
+  assert.deepEqual(addSearchHistory(['x', 1, '', 'y'], 'z'), ['z', 'x', 'y']);
+});
+
+test('並べ替え: from 番目を to 番目へ移す', async () => {
+  const { moveItem } = await import('../js/calc.js');
+  assert.deepEqual(moveItem(['a', 'b', 'c', 'd'], 3, 0), ['d', 'a', 'b', 'c']);
+  assert.deepEqual(moveItem(['a', 'b', 'c', 'd'], 0, 2), ['b', 'c', 'a', 'd']);
+  assert.deepEqual(moveItem(['a', 'b'], 1, 9), ['a', 'b']);
+  assert.deepEqual(moveItem(['a', 'b'], 5, 0), ['a', 'b']);
+});
+
+test('ピン留めを先頭に（順番は保つ）', async () => {
+  const { pinnedFirst } = await import('../js/calc.js');
+  const xs = [{ n: 1 }, { n: 2, p: true }, { n: 3 }, { n: 4, p: true }];
+  assert.deepEqual(pinnedFirst(xs, (x) => x.p).map((x) => x.n), [2, 4, 1, 3]);
+});
