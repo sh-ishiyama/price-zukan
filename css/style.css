@@ -202,8 +202,10 @@ fieldset.coupon select { flex: 0 0 112px; }
   width: var(--tap); height: var(--tap); padding: 0; border: 0; border-radius: 50%; background: none;
   font-size: 18px; line-height: 1; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
 }
-.pin-btn span { filter: grayscale(1); opacity: .3; transition: opacity .15s; }
-.pin-btn[aria-pressed="true"] span { filter: none; opacity: 1; }
+.pin-btn { color: var(--muted); }
+.pin-icon { display: block; fill: none; opacity: .55; transition: opacity .15s; }
+.pin-btn[aria-pressed="true"] { color: var(--primary); }
+.pin-btn[aria-pressed="true"] .pin-icon { fill: currentColor; opacity: 1; }
 .pin-btn:active { background: var(--accent-bg); }
 .product-item .pin-btn { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); }
 .store-head .pin-btn { margin: -8px -8px -8px 0; }

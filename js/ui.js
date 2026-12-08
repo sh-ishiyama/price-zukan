@@ -62,9 +62,15 @@ export function clearErrorOnInput(form) {
   });
 }
 
+// ピンのアイコン（線画。ピン留め中は塗りつぶし。色は CSS の currentColor）
+const PIN_ICON =
+  '<svg class="pin-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">' +
+  '<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>' +
+  '<path d="M12 14v7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/></svg>';
+
 /** ピン留めボタン（押すたびに固定・解除）。name は読み上げ用の対象名 */
 export function pinButton(pinned, name) {
-  return `<button type="button" class="pin-btn" data-pin aria-pressed="${pinned ? 'true' : 'false'}" aria-label="${esc(name)}を${pinned ? 'ピン留めから外す' : '上にピン留め'}"><span aria-hidden="true">📌</span></button>`;
+  return `<button type="button" class="pin-btn" data-pin aria-pressed="${pinned ? 'true' : 'false'}" aria-label="${esc(name)}を${pinned ? 'ピン留めから外す' : '上にピン留め'}">${PIN_ICON}</button>`;
 }
 
 /** ピン留めボタンの表示を切り替える */
