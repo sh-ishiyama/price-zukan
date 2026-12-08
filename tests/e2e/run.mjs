@@ -488,7 +488,7 @@ try {
     await page.goto(`${base}/#/`);
     await page.waitForSelector('.product-grid a');
     await noHScroll();
-    const listW = await page.locator('.product-grid').evaluate((e) => e.scrollWidth <= e.clientWidth + 1);
+    const listW = await page.evaluate(() => [...document.querySelectorAll('.product-card, .pin-badge')].every((e) => e.getBoundingClientRect().right <= window.innerWidth));
     assert.ok(listW, '一覧の行が画面幅に収まる');
     const rowH = await page.locator('.product-card').first().evaluate((e) => e.offsetHeight);
     assert.ok(rowH <= 80, `一覧の行は低い横長（${rowH}px）`);

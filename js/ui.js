@@ -62,11 +62,11 @@ export function clearErrorOnInput(form) {
   });
 }
 
-// ピンのアイコン（線画。ピン留め中は塗りつぶし。色は CSS の currentColor）
+// ピンのアイコン: カードの右上の隅に重ねる小さな丸いバッジ（中に白い画鋲の線画。ピン留め中は塗りつぶし）
 const PIN_ICON =
-  '<svg class="pin-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">' +
+  '<span class="pin-badge" aria-hidden="true"><svg class="pin-icon" viewBox="0 0 24 24" width="14" height="14" focusable="false">' +
   '<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>' +
-  '<path d="M12 14v7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/></svg>';
+  '<path d="M12 14v7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/></svg></span>';
 
 /** ピン留めボタン（押すたびに固定・解除）。name は読み上げ用の対象名 */
 export function pinButton(pinned, name) {

@@ -174,11 +174,11 @@ fieldset.coupon select { flex: 0 0 112px; }
 
 /* 商品一覧（左に小さいサムネイル、右に商品名と最安の1件を並べた横長の行） */
 /* minmax(0, 1fr): 長い商品名（折り返さない）で列が画面幅より広がらないようにする */
-.product-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.product-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding-top: 4px; }
 @media (min-width: 700px) { .product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .product-item { position: relative; min-width: 0; }
 .product-card {
-  display: flex; align-items: center; gap: 10px; min-height: 68px; padding: 6px 44px 6px 6px; margin: 0 !important;
+  display: flex; align-items: center; gap: 10px; min-height: 68px; padding: 6px 12px 6px 6px; margin: 0 !important;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   color: var(--text); text-decoration: none;
 }
@@ -196,19 +196,25 @@ fieldset.coupon select { flex: 0 0 112px; }
 .pc-empty { color: var(--muted); font-size: 13px; }
 .product-item.pinned .product-card { border-color: var(--primary); background: var(--accent-bg); }
 
-/* ピン留め（押すたびに固定・解除。外れているときは薄く表示） */
+/* ピン留め: カードの右上の隅に重ねた小さな丸いバッジ（押すたびに固定・解除）。
+   見た目は 24px の円、押せる範囲は 40px */
 .pin-btn {
-  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
-  width: var(--tap); height: var(--tap); padding: 0; border: 0; border-radius: 50%; background: none;
-  font-size: 18px; line-height: 1; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  position: absolute; top: -12px; right: -12px; z-index: 2;
+  display: flex; align-items: center; justify-content: center;
+  width: 40px; height: 40px; padding: 0; border: 0; background: none;
+  cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
 }
-.pin-btn { color: var(--muted); }
-.pin-icon { display: block; fill: none; opacity: .55; transition: opacity .15s; }
-.pin-btn[aria-pressed="true"] { color: var(--primary); }
-.pin-btn[aria-pressed="true"] .pin-icon { fill: currentColor; opacity: 1; }
-.pin-btn:active { background: var(--accent-bg); }
-.product-item .pin-btn { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); }
-.store-head .pin-btn { margin: -8px -8px -8px 0; }
+.pin-badge {
+  display: flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border-radius: 50%;
+  background: #8e8e93; color: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: background .15s, transform .1s;
+}
+.pin-btn:active .pin-badge { transform: scale(.9); }
+.pin-icon { display: block; fill: none; }
+.pin-btn[aria-pressed="true"] .pin-badge { background: var(--primary); color: var(--primary-ink); }
+.pin-btn[aria-pressed="true"] .pin-icon { fill: currentColor; }
+@media (prefers-color-scheme: dark) { .pin-badge { background: #636366; } }
+.store-card { position: relative; }
 
 /* 一覧の上部（検索欄・商品追加・店舗管理）はスクロールしても固定 */
 .list-top {
